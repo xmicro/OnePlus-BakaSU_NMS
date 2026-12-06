@@ -509,6 +509,8 @@ runs:
         echo "::group::Set build user/host"
                 
         BUILD_USER="kleaf"
+        # stock OnePlus-built (-o) kernels, unlike Google GKI (-4k)
+        [[ "${OP_UNAME:-}" == *-o-* && "${OP_UNAME:-}" != *-4k ]] && BUILD_USER="build-user"
         BUILD_HOST="build-host"
         
         echo "BUILD_USER=$BUILD_USER" >> "$GITHUB_ENV"
@@ -750,16 +752,18 @@ runs:
         # unusable by another, and model+kernel+clang alone cannot tell them apart: the
         # restore then reports a hit, misses ~100% of it, and saves over the bucket the
         # other variant restores next. Both variants pay a full cold build, forever.
-        # ktimestamp is excluded on purpose -- it only reaches compile.h, one object.
-        cfg="$(jq -Sc 'del(.ktimestamp)' <<<"$FP_CONFIG")"
+        # ktimestamp/kcompiler are excluded on purpose -- they only reach compile.h, one object.
+        # The KSU sha is excluded too: it moves almost daily, and ccache already keys
+        # each object on its own inputs, so a new commit only recompiles what it touched.
+        cfg="$(jq -Sc 'del(.ktimestamp, .kcompiler)' <<<"$FP_CONFIG")"
         fp="$(printf '%s\0' \
           "$FP_OPT" "$FP_MLGO" "$FP_AFDO" "$FP_ADIOS" "$FP_BORE" "$FP_BORE_ON" \
-          "$FP_SPOOF" "$FP_SUSFS" "$FP_NOMOUNT" "$FP_PATCHES" "$FP_KSU" "$cfg" \
+          "$FP_SPOOF" "$FP_SUSFS" "$FP_NOMOUNT" "$FP_PATCHES" "$cfg" \
           | sha256sum | cut -c1-8)"
         echo "CCACHE_FLAG_FP=$fp" >> "$GITHUB_ENV"
         echo "ccache flag fingerprint: $fp"
         echo "  opt=$FP_OPT mlgo=$FP_MLGO afdo=$FP_AFDO adios=$FP_ADIOS bore=$FP_BORE/$FP_BORE_ON spoof=$FP_SPOOF"
-        echo "  susfs=$FP_SUSFS nomount=$FP_NOMOUNT patches=$FP_PATCHES ksu=$FP_KSU"
+        echo "  susfs=$FP_SUSFS nomount=$FP_NOMOUNT patches=$FP_PATCHES ksu=$FP_KSU (not in fingerprint)"
         echo "  device config: $(sha256sum <<<"$cfg" | cut -c1-8) (configs/*.json minus ktimestamp)"
         echo "::endgroup::"
 
@@ -775,6 +779,7 @@ runs:
         github_token: ${{ inputs.github_token }}
         restore_keys: |
           ${{ inputs.ksu_type }}-v4-${{ env.OP_MODEL }}-${{ env.OP_OS_VERSION }}-${{ env.KERNEL_FULL_VER }}-${{ env.CCACHE_FLAG_FP }}-
+          ${{ inputs.ksu_type }}-v4-${{ env.OP_MODEL }}-${{ env.OP_OS_VERSION }}-${{ env.KERNEL_FULL_VER }}-*-${{ env.CLANG_VERSION_SHORT }}.
 
     - name: Check and Prepare Caches
       shell: bash
@@ -1644,8 +1649,9 @@ runs:
         cd "$COMMON_KERNEL_FOLDER"
         
         echo "Applying patch to enable SYSVIPC without breaking ABI"
-        case "$OP_BRANCH" in
-          nms/sm8850|nms/sm8845)
+        [ "$KERNEL_VER" = "6.12" ] && ds_branch=a16-6.12 || ds_branch="$OP_BRANCH"
+        case "$ds_branch" in
+          a16-6.12)
             patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/droidspaces/fix_sysvipc_kabi_a16-6.12.patch"
             ;;
           nms/sm8550|nms/sm7550)
@@ -1909,6 +1915,25 @@ runs:
         mkdir -p out
         CUSTOM_LOCALVERSION="-${ANDROID_VER}-${OP_UNAME}"
         echo "CUSTOM_LOCALVERSION=$CUSTOM_LOCALVERSION" >> "$GITHUB_ENV"
+        # stock compiler text in /proc/version when building with a non-stock clang
+        kc="${OP_KCOMPILER:-}"
+        if [[ -z "$kc" && -n "${OP_ZYC_COMPILER:-}" ]]; then
+          # no kcompiler: take what the config's stock clang would print (mkcompile_h format)
+          stock="$CONFIG_FOLDER/${OP_C_COMPILER:-}"
+          [[ -n "${OP_C_COMPILER:-}" && -x "$stock/clang" && -x "$stock/ld.lld" ]] \
+            || { echo "::error::zyc_compiler without kcompiler needs c_compiler's clang and ld.lld"; exit 1; }
+          cc_text="$("$stock/clang" --version | head -n 1)"
+          ld_text="$(LC_ALL=C "$stock/ld.lld" -v | head -n 1 | sed -e 's/(compatible with [^)]*)//' -e 's/[[:space:]]*$//')"
+          [[ -n "$cc_text" && -n "$ld_text" ]] || { echo "::error::could not read the stock clang version"; exit 1; }
+          kc="$cc_text, $ld_text"
+        fi
+        if [[ -n "$kc" ]]; then
+          sed -i -e 's/"${CC_VERSION}, ${LD_VERSION}"/"${KBUILD_BUILD_COMPILER:-${CC_VERSION}, ${LD_VERSION}}"/' \
+                 -e 's/"$CC_VERSION, $LD_VERSION"/"${KBUILD_BUILD_COMPILER:-$CC_VERSION, $LD_VERSION}"/' scripts/mkcompile_h
+          grep -qF 'KBUILD_BUILD_COMPILER' scripts/mkcompile_h || { echo "::error::scripts/mkcompile_h layout changed"; exit 1; }
+          echo "KBUILD_BUILD_COMPILER=$kc" >> "$GITHUB_ENV"
+          echo "LINUX_COMPILER: $kc"
+        fi
 
     - name: Disable GPUEB
       shell: bash
@@ -2466,8 +2491,6 @@ runs:
         MLGO_ROUTE=none
         if [ "${{ inputs.enable_mlgo }}" = false ]; then
           echo "   MLGO regalloc advisor off: enable_mlgo=false"
-        elif [ "$OP_BRANCH" = "nms/mt6993" ]; then
-          echo "   MLGO regalloc advisor skipped on $OP_BRANCH"
         else
           MLGO_PROBE="${RUNNER_TEMP:-/tmp}/mlgo_probe.c"
           MLGO_ERR="${RUNNER_TEMP:-/tmp}/mlgo_probe.err"
@@ -2547,9 +2570,12 @@ runs:
         if [ "${{ inputs.enable_afdo }}" = false ]; then
           echo "   AutoFDO off: enable_afdo=false"
           AFDO_BRANCH=disabled
+        elif [ "$OP_KERNEL_VERSION" = 6.6 ]; then
+          echo "   AutoFDO off on 6.6: it bootloops the OnePlus 13"
+          AFDO_BRANCH=disabled
         fi
         case "$AFDO_BRANCH" in
-          nms/sm8750|nms/sm8850|nms/sm8845)
+          nms/sm8750|nms/sm8850|nms/sm8845|nms/mt6991|nms/sm8735|nms/mt6789|nms/mt6993)
             for p in "$COMMON_KERNEL_FOLDER/gki/aarch64/afdo/kernel.afdo" "$COMMON_KERNEL_FOLDER/android/gki/aarch64/afdo/kernel.afdo"; do
               if [ -f "$p" ]; then AFDO_PROFILE="$p"; break; fi
             done
@@ -2558,11 +2584,31 @@ runs:
               AFDO_ARGS=(CLANG_AUTOFDO_PROFILE="$AFDO_PROFILE")
               AFDO_ON=true
               echo "✅ AFDO profile: $AFDO_PROFILE"
+              nvhe="$COMMON_KERNEL_FOLDER/arch/arm64/kvm/hyp/nvhe/Makefile.nvhe"
+              if [ -f "$nvhe" ] && [ "$(clang -dumpversion | cut -d. -f1)" -ge 20 ] && ! grep -q '^AUTOFDO_PROFILE' "$nvhe"; then
+                echo 'AUTOFDO_PROFILE := n' >> "$nvhe"
+                echo "   AutoFDO off for nVHE hyp: clang >= 20 leaves .rel.llvm.call-graph-profile there, which gen-hyprel rejects"
+              fi
             else
               echo "::warning::No AFDO profile in tree for $OP_BRANCH; building without AutoFDO"
             fi
             ;;
         esac
+
+        if [ "$OP_KERNEL_VERSION" = 6.6 ]; then
+          cv=$(echo __clang_major__ __clang_minor__ __clang_patchlevel__ | clang -E -P -x c - | awk '{print $1*10000+$2*100+$3}')
+          kc="$COMMON_KERNEL_FOLDER/init/Kconfig"
+          if [ "$cv" -ge 190103 ] && grep -q '^config CC_HAS_COUNTED_BY$' "$kc" && ! grep -q 'GKI KMI was frozen without __counted_by' "$kc"; then
+            awk '{print} /^config CC_HAS_COUNTED_BY$/{print "\t# GKI KMI was frozen without __counted_by, genksyms hashes it into CRCs"; print "\tdepends on n"}' "$kc" > "$kc.tmp" && mv "$kc.tmp" "$kc"
+            echo "   __counted_by off: the GKI 6.6 KMI CRCs were generated without it"
+          fi
+          lh="$COMMON_KERNEL_FOLDER/include/linux/list.h"
+          if [ "$AFDO_ON" = true ] && grep -q '^static inline void __list_add(struct list_head \*new,$' "$lh"; then
+            sed -i -e 's/^static inline void __list_add(struct list_head \*new,$/static __always_inline void __list_add(struct list_head *new,/' \
+                   -e 's/^static inline void list_add(struct list_head \*new, struct list_head \*head)$/static __always_inline void list_add(struct list_head *new, struct list_head *head)/' "$lh"
+            echo "   list_add/__list_add __always_inline (upstream 2780860eddec, AutoFDO section mismatch)"
+          fi
+        fi
 
         scripts/config --file "$OUT/.config" -e LTO_CLANG -d LTO_CLANG_NONE -d LTO_CLANG_THIN -d LTO_CLANG_FULL
         
@@ -2739,9 +2785,9 @@ runs:
       if: ${{ always() && steps.build_kernel_step.outcome == 'success' }}
       shell: bash
       run: |
-        # Report-only: compares the built kernel's exported symbol CRCs with the
-        # tree's GKI ABI, since a missing symbol or changed CRC stops a stock
-        # vendor module from loading.
+        # Compares the built kernel's exported symbol CRCs with the tree's GKI ABI and
+        # fails the job on a missing symbol or changed CRC, since either stops a stock
+        # vendor module from loading. kmi_benign.tsv lists the known-harmless ones.
         set -euo pipefail
         cd "$COMMON_KERNEL_FOLDER"
         ABI=""
@@ -2753,10 +2799,15 @@ runs:
           [ -s "$f" ] && { SYMVERS="$f"; break; }
         done
         R="$RUNNER_TEMP/kmi_report.txt"
+        rc=0
         if [ -z "$ABI" ] || [ -z "$SYMVERS" ]; then
           s="not run (abi=${ABI:-none}, symvers=${SYMVERS:-none})"
-        elif ! s=$(python3 -I "$GITHUB_WORKSPACE/.github/scripts/kmi_check.py" "$ABI" "$SYMVERS" "$R"); then
-          s="not run (checker could not parse $ABI or $SYMVERS)"
+        else
+          s=$(python3 -I "$GITHUB_WORKSPACE/.github/scripts/kmi_check.py" "$ABI" "$SYMVERS" "$R") || rc=$?
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then
+            s="not run (checker could not parse $ABI or $SYMVERS)"
+            rc=0
+          fi
         fi
         echo "KMI: $s"
         [ -s "$R" ] && cat "$R"
@@ -2773,6 +2824,10 @@ runs:
             echo '```'
           fi
         } >> "$GITHUB_STEP_SUMMARY"
+        if [ "$rc" -eq 3 ]; then
+          echo "::error::KMI broken on ${OP_MODEL:-device}: $s. Stock vendor modules that import these symbols would not load."
+          exit 1
+        fi
 
     - name: Verify inte overlay was baked
       if: ${{ env.INTE_OVERLAY_EMBEDDED == '1' }}

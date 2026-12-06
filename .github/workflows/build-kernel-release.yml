@@ -196,12 +196,12 @@ jobs:
 
           if [ -n "$target_model" ]; then
             echo "🎯 Target model filter enabled: $target_model"
-            echo "   Matching exact model OR versioned model prefix; comma-separated list allowed."
+            echo "   Matching exact model OR model-<kernel version> (OP13 -> OP13-6.6.89, not OP13-X); comma-separated list allowed."
             filtered=$(echo "$filtered" | jq -c --arg target "$target_model" '
               ($target | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))) as $targets
               | map(select(. as $row
                   | $targets
-                  | map(. as $t | $row.model == $t or ($row.model | startswith($t + "-")))
+                  | map(. as $t | $row.model == $t or (($row.model | startswith($t + "-")) and ($row.model[($t | length) + 1:] | test("^[0-9]"))))
                   | any))
             ')
           else
@@ -773,11 +773,11 @@ jobs:
             if [ -n "${{ steps.build.outputs.cve_backports }}" ]; then
               echo "| **🛡️ CVE backports** | ${{ steps.build.outputs.cve_backports }} |" >> $GITHUB_STEP_SUMMARY
             fi
-            kmi="${{ steps.build.outputs.kmi_check }}"
+            kmi="${{ steps.build.outputs.kmi_check || env.KMI_SUMMARY }}"
             if [ -n "$kmi" ]; then
               if [[ "$kmi" == "not run"* ]]; then mark="➖"
               elif [[ "$kmi" == *"· 0 CRC changed"* && ( "$kmi" != *missing* || "$kmi" == *"· 0 missing"* ) ]]; then mark="✅"
-              else mark="⚠️"; fi
+              else mark="❌"; fi
               echo "| **🧬 KMI check (${{ matrix.model }})** | $mark $kmi |" >> $GITHUB_STEP_SUMMARY
             fi
             
@@ -892,7 +892,7 @@ jobs:
       REPO_NAME: ${{ github.event.repository.name }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       NOMOUNT_VERSION: ${{ needs.set-op-model.outputs.nomount_version }}
-      RELEASE_NAME: 'BakaSU 📦 NoMount (v${{ needs.set-op-model.outputs.nomount_version }})'
+      RELEASE_NAME: 'BakaSU · NMS ${{ needs.set-op-model.outputs.nomount_version }}'
     steps:
       - name: 📥 Checkout code
         uses: actions/checkout@v6
@@ -1161,10 +1161,23 @@ jobs:
           else
             BORE_STATE="not built into this release"
           fi
+          SUSFS_VER='${{ needs.set-op-model.outputs.susfs_version }}'
+          [[ "$SUSFS_VER" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || SUSFS_VER=""
+          for z in downloaded-artifacts/AK3_*.zip; do
+            [ -z "$SUSFS_VER" ] || break
+            [ -f "$z" ] || continue
+            SUSFS_VER=$(unzip -p "$z" '*_A1[0-9].txt' 2>/dev/null | grep -m1 -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)
+            [ -n "$SUSFS_VER" ] && break
+          done
+          RELEASE_TITLE="BakaSU · ${SUSFS_VER:+SUSFS $SUSFS_VER · }NMS $NOMOUNT_VERSION"
+          echo "RELEASE_TITLE=$RELEASE_TITLE" >> "$GITHUB_ENV"
           cat << EOF > release_notes.md
-          # BakaSU 📦 NoMount (v$NOMOUNT_VERSION)
+          # $RELEASE_TITLE
           
-          **A custom OnePlus kernel + a mountless hiding add-on.** Two downloads: flash the kernel, then add the module on top. For OxygenOS and ColorOS 16 and 17.
+          **OnePlus kernels with BakaSU root, SUSFS, the BORE and ADIOS schedulers, BBRv3 and critical CVE fixes.** For OxygenOS and ColorOS 16 and 17. NoMount is built in too, and stays off unless you install its module.
+          EOF
+
+          cat << EOF > nomount_section.md
 
           ---
 
@@ -1172,13 +1185,13 @@ jobs:
 
           | | Download | Where it's from | How to install |
           |---|---|---|---|
-          | 1️⃣ **Kernel** | \`AK3_<device>_…zip\` (pick yours below) | built by this repo's CI | Kernel Flasher / BakaSU Manager |
+          | 1️⃣ **Kernel** | \`AK3_<device>_…zip\` (pick yours above) | built by this repo's CI | Kernel Flasher / BakaSU Manager |
           | 2️⃣ **BakaSU Manager** | $MGR_TABLE_ASSET | upstream CI, fetched at release time | $MGR_TABLE_HOW |
           | 3️⃣ **NoMount Suite** | \`$MOD_ASSET\` | the separate [NoMount project](${{ github.server_url }}/${MOD_REPO}/releases/latest) | BakaSU Manager → Modules → Install from storage |
 
-          > The kernel has NoMount **compiled in but dormant**. The **NoMount Suite module activates it**. You need both.
+          > The kernel works on its own, but NoMount is **compiled in and dormant**. Without the **NoMount Suite module** it hides nothing.
 
-          ## 🔴 Step 3 (required): install NoMount Suite
+          ## 🫥 Optional: NoMount Suite (needed for hiding)
 
           After flashing the kernel and rebooting:
 
@@ -1192,7 +1205,7 @@ jobs:
 
           if compgen -G "downloaded-artifacts/ReKernel_*.zip" > /dev/null; then
           RK_LIST=$(for z in downloaded-artifacts/ReKernel_*.zip; do echo "- \`$(basename "$z")\`"; done)
-          cat << EOF >> release_notes.md
+          cat << EOF >> nomount_section.md
 
           ## 🧊 Optional: Re-Kernel module
 
@@ -1206,16 +1219,8 @@ jobs:
           EOF
           fi
 
-          SUSFS_VER='${{ needs.set-op-model.outputs.susfs_version }}'
-          [[ "$SUSFS_VER" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || SUSFS_VER=""
-          for z in downloaded-artifacts/AK3_*.zip; do
-            [ -z "$SUSFS_VER" ] || break
-            [ -f "$z" ] || continue
-            SUSFS_VER=$(unzip -p "$z" '*_A1[0-9].txt' 2>/dev/null | grep -m1 -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)
-            [ -n "$SUSFS_VER" ] && break
-          done
           if [ -n "$SUSFS_VER" ]; then
-          cat << EOF >> release_notes.md
+          cat << EOF >> features_section.md
 
           ## 🧷 SUSFS
 
@@ -1243,7 +1248,7 @@ jobs:
               cat "$CVE_TMP/table.md"
               echo ""
               echo "</details>"
-            } >> release_notes.md
+            } >> features_section.md
           fi
 
           ADIOS_VER=$(grep -m1 -ohE 'ADIOS_VERSION "[^"]+"' "$CVE_TMP"/kp/experimental/adios_ioscheduler_6.12.patch 2>/dev/null | cut -d'"' -f2 || true)
@@ -1265,20 +1270,21 @@ jobs:
           RN_TS='${{ inputs.build_timestamp }}'
           if [ -z "$RN_TS" ]; then RN_TS="auto (build time)"; else RN_TS="\`$RN_TS\`"; fi
 
-          cat << EOF >> release_notes.md
+          cat << EOF >> features_section.md
 
           ## ⚡ Performance and codegen
 
           | | What it does | Where |
           |---|---|---|
-          | **AutoFDO** | Profile-guided codegen using Google's own AOSP profile, matched to each kernel sublevel. Hot/cold code is split so the hot path stays in cache. | automatic on targets whose tree ships a profile |
+          | **AutoFDO** | Profile-guided codegen using Google's own AOSP profile, matched to each kernel sublevel. Hot/cold code is split so the hot path stays in cache. | automatic on targets whose tree ships a profile; off on 6.6 |
           | **MLGO** | ML-guided register allocation (the AOT eviction model inside AOSP clang). | automatic where the toolchain carries the model |
           | **BORE** | Burst-Oriented Response Enhancer: the scheduler favours tasks that burn less CPU in a burst, which tends to help interactive work (UI, compositor, games) under load. | $BORE_STATE |
           | **ADIOS** | Adaptive Deadline I/O Scheduler: predicts each request's device time, keeps reads ahead of background writes and honours I/O priorities. On a OnePlus 15 under background writes, cold app launches were 43% faster than with mq-deadline. | $ADIOS_STATE |
 
           > AutoFDO and MLGO are pure codegen: no ABI change, no runtime knob. BORE is a scheduler
-          > change and **is** tunable at runtime: \`/proc/sys/kernel/sched_bore\` (1 = on, 0 = off, no
-          > reboot), plus the \`sched_burst_*\` knobs beside it. Measured **0 CRC drift across 19388
+          > change. On 6.12 it can be switched at runtime: \`/proc/sys/kernel/sched_bore\` (1 = on,
+          > 0 = off, no reboot), plus the \`sched_burst_*\` knobs beside it. On 5.10, 5.15 and 6.1 it
+          > stays on. Measured **0 CRC drift across 19388
           > exports**, so no vendor module can fail to load because of it.
           > ADIOS switches back to mq-deadline at runtime too: write \`mq-deadline\` to
           > \`/sys/block/<dev>/queue/scheduler\`.
@@ -1290,7 +1296,7 @@ jobs:
 
           ## 📦 Built Devices (${#device_info[@]} total)
 
-          **Feature key:** 🐦 HMBIRD · 🫥 NoMount · 🚀 BBR · 🛡️ BBG · 🌐 TTL · 🧱 IP_SET & IPv6 NAT · 🔧 Unicode Fix · 💻 Droidspaces · 🔃 NTSync · 🧠 BORE
+          **Feature key:** 🐦 HMBIRD · 🫥 NoMount · 🚀 BBR · 🛡️ BBG · 🌐 TTL · 🧱 IP_SET & IPv6 NAT · 🔧 Unicode Fix · 💻 Droidspaces · 🔃 NTSync · 🧠 BORE · 💾 ADIOS
 
           > Features differ per device: each row lists what that ZIP has.
 
@@ -1330,6 +1336,8 @@ jobs:
               [[ "$unicode" == "true" ]] && features+=("🔧 Unicode Fix")
               [[ "$ds" == "true" ]] && features+=("💻 Droidspaces")
               [[ "$ntsync" == "true" ]] && features+=("🔃 NTSync")
+              [ "${{ inputs.enable_bore }}" = "true" ] && features+=("🧠 BORE")
+              [ "${{ inputs.enable_adios }}" = "true" ] && features+=("💾 ADIOS")
               
               total=${#features[@]}
               if [ $total -eq 0 ]; then
@@ -1376,6 +1384,10 @@ jobs:
           cat << EOF >> release_notes.md
 
           </details>
+          EOF
+          cat nomount_section.md >> release_notes.md
+          [ ! -f features_section.md ] || cat features_section.md >> release_notes.md
+          cat << EOF >> release_notes.md
 
           ---
 
@@ -1525,6 +1537,10 @@ jobs:
           ---
           <sub>Build: $(date -u '+%Y-%m-%d %H:%M UTC') · run \`${{ github.run_id }}\` · [workflow log](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})</sub>
           EOF
+          if [ -s .github/release-changelog.md ]; then
+            awk -v f=.github/release-changelog.md '!d && /^---$/ { print "## 📝 What changed"; print ""; while ((getline l < f) > 0) print l; print ""; d = 1 } { print }' release_notes.md > release_notes.tmp
+            mv release_notes.tmp release_notes.md
+          fi
           echo "--- Final Release Notes ---"
           cat release_notes.md
 
@@ -1546,7 +1562,7 @@ jobs:
           gh release create "${{ env.NEW_TAG }}" \
             --repo "${{ env.REPO_OWNER }}/${{ env.REPO_NAME }}" \
             --target "$TARGET" \
-            --title "${{ env.RELEASE_NAME }}" \
+            --title "${RELEASE_TITLE:-$RELEASE_NAME}" \
             --notes-file release_notes.md \
             --draft
 
