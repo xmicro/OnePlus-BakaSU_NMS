@@ -13,7 +13,7 @@ concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event.inputs.make_release == 'true' && 'release' || 'test' }}-${{ github.ref
     }}-${{ github.event.inputs.nomount_ref }}-${{ github.event.inputs.op_target_model || github.event.inputs.op_model }}
-  cancel-in-progress: ${{ github.event.inputs.make_release != 'true' }}
+  cancel-in-progress: false
 
 on:
   workflow_dispatch:
