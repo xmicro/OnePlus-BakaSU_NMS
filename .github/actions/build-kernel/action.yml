@@ -1187,7 +1187,9 @@ runs:
         {
           printf '%s\n' 'CONFIG_KSU=y'
           printf '%s\n' 'CONFIG_KSU_MULTI_MANAGER_SUPPORT=y'
-          printf '%s\n' 'CONFIG_KSU_TOOLKIT_SUPPORT=y'
+          if grep -q '^[[:space:]]*config KSU_TOOLKIT_SUPPORT\b' "$KERNEL_PLATFORM_FOLDER/KernelSU/kernel/Kconfig" 2>/dev/null; then
+            printf '%s\n' 'CONFIG_KSU_TOOLKIT_SUPPORT=y'
+          fi
           printf 'CONFIG_KSU_FULL_NAME_FORMAT="%s-⚡Ultra⚡@BakaSU"\n' "${TAG_NAME}"
         } >> "$DEFCONFIG"
 
@@ -1237,6 +1239,13 @@ runs:
         set -euo pipefail
         echo "::group::Apply SUSFS"
         bash "$GITHUB_WORKSPACE/.github/scripts/apply_susfs.sh"
+        # Work around susfs4ksu gki-android16-6.12 using undeclared 'p' in scripts/kallsyms.c
+        if [ -f "$COMMON_KERNEL_FOLDER/scripts/kallsyms.c" ] \
+          && grep -q 'for (p = ksu_susfs_prefixes; \*p; p++)' "$COMMON_KERNEL_FOLDER/scripts/kallsyms.c" \
+          && ! awk '/static bool is_ignored_symbol/,/^}/' "$COMMON_KERNEL_FOLDER/scripts/kallsyms.c" | grep -qE 'const char[[:space:]]+\*[[:space:]]*(const[[:space:]]+)?\*p[[:space:]]*;'; then
+          sed -i 's/for (p = ksu_susfs_prefixes; \*p; p++)/for (const char * const *p = ksu_susfs_prefixes; *p; p++)/' \
+            "$COMMON_KERNEL_FOLDER/scripts/kallsyms.c"
+        fi
         if [ "${{ env.OP_NMS }}" = true ]; then
           # SUSFS_ON=true makes the _hook step defer fix_selinux_seqno, because on
           # the builders that patch SUSFS into the KernelSU tree the enable patch
@@ -2666,7 +2675,11 @@ runs:
             || { echo "::error::${sym} must remain enabled for the Android app sandbox"; exit 1; }
         done
 
-        for sym in CONFIG_KSU CONFIG_KSU_MULTI_MANAGER_SUPPORT CONFIG_KSU_TOOLKIT_SUPPORT; do
+        REQUIRED_KSU_SYMS="CONFIG_KSU CONFIG_KSU_MULTI_MANAGER_SUPPORT"
+        if [ -f "${KERNEL_PLATFORM_FOLDER:-}/KernelSU/kernel/Kconfig" ] && grep -q '^[[:space:]]*config KSU_TOOLKIT_SUPPORT\b' "$KERNEL_PLATFORM_FOLDER/KernelSU/kernel/Kconfig"; then
+          REQUIRED_KSU_SYMS="$REQUIRED_KSU_SYMS CONFIG_KSU_TOOLKIT_SUPPORT"
+        fi
+        for sym in $REQUIRED_KSU_SYMS; do
           grep -q "^${sym}=y" "$OUT/.config" \
             || { echo "::error::${sym} was dropped by olddefconfig (not defined by the KSU source?)"; exit 1; }
         done
