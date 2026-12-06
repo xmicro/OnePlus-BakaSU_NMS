@@ -1147,6 +1147,10 @@ runs:
             echo "Anchored KSU_KERNEL_DIR on the Kbuild's own directory (6.12 \$(src) fix)"
           fi
         fi
+        # Temporary workaround until Baka-SU/BakaSU dev fixes throne_tracker.c susfs.h include guard
+        if [ -f "$KERNEL_PLATFORM_FOLDER/KernelSU/kernel/manager/throne_tracker.c" ]; then
+          sed -i 's/^#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER$/#if defined(CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER) || defined(CONFIG_KSU_SUSFS_SUS_PATH)/' "$KERNEL_PLATFORM_FOLDER/KernelSU/kernel/manager/throne_tracker.c"
+        fi
 
         cd "$KERNEL_PLATFORM_FOLDER/KernelSU"
 
