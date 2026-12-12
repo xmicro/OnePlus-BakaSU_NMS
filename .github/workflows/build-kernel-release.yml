@@ -13,7 +13,7 @@ concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event.inputs.make_release == 'true' && 'release' || 'test' }}-${{ github.ref
     }}-${{ github.event.inputs.nomount_ref }}-${{ github.event.inputs.op_target_model || github.event.inputs.op_model }}
-  cancel-in-progress: ${{ github.event.inputs.make_release != 'true' }}
+  cancel-in-progress: false
 
 on:
   workflow_dispatch:
@@ -39,7 +39,7 @@ on:
         description: 'Optional exact/prefix model, or a comma-separated list: OP12, OP13-CPH, OP-NORD-4, OP12-6.1.118. Case-sensitive. Empty = all.'
         required: false
         type: string
-        default: ''
+        default: 'OP-SNAPDRAGON'
       same_firmware_kernels:
         description: 'Also build the newer kernels made for a selected config''s firmware: OP-SNAPDRAGON-6.12.69 adds its 6.12.81 and 6.12.92. Untick to build the target alone.'
         required: false
@@ -49,7 +49,7 @@ on:
         description: 'Enter BakaSU build json. hash = pinned (the commit in .github/pins.json), or any branch, tag or sha in Baka-SU/BakaSU.'
         required: true
         type: string
-        default: '[{"type":"BAKASU","hash":"pinned"}]'
+        default: '[{"type":"BAKASU","hash":"main"}]'
       optimize_level:
         description: "Compiler optimization level"
         required: true
@@ -74,11 +74,11 @@ on:
         description: 'Force toolchain sync before build — REQUIRED on the first run to populate the toolchain cache (auto-on for releases; ~99% of later test runs do not need it)'
         required: false
         type: boolean
-        default: false
+        default: true
       clean_build:
         description: 'Clean build (no ccache)'
         type: boolean
-        default: false
+        default: true
       debug:
         description: 'Enable debug mode: dumping debug related artifacts and show some debug logs'
         required: false
@@ -103,12 +103,12 @@ on:
         description: 'Start BORE active (sched_bore=1). ON by default.'
         required: false
         type: boolean
-        default: true
+        default: false
       susfs_ref:
         description: 'simonpunk/susfs4ksu ref to patch SUSFS into every kernel. pinned = the per-branch commits in .github/pins.json, auto = the tip of the gki branch matching each device, a branch/tag/40-char SHA picks one, off (also none or -1) = build without SUSFS. Resolved to one commit per branch before any job starts.'
         required: false
         type: string
-        default: pinned
+        default: gki-android16-6.12
       nomount_ref:
         description: 'NoMount-Suite branch/ref for the Prism engine src + patches (default main; set a branch to validate it before it is released). The engine ships inside the Suite repo, under hookless/.'
         required: false
