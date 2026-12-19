@@ -2,6 +2,8 @@
 
 **[English](README.md)** | 简体中文
 
+[![网站](https://img.shields.io/badge/%E7%BD%91%E7%AB%99-bouteillepleine.github.io-0A7EA4?style=for-the-badge&logo=googlechrome&logoColor=white)](https://bouteillepleine.github.io/)
+
 > 本页仅为简要说明。支持机型、内核功能、FAQ 与自行构建等完整内容，以 [英文 README](README.md) 为准。
 
 为数十款一加机型自动构建的 AnyKernel3 内核：BakaSU root、SUSFS、BORE 与 ADIOS 调度器、BBRv3 以及高危 CVE 修复。内核同时内置 NoMount（NMS），未安装其模块时不会启用。
@@ -9,11 +11,19 @@
 > [!WARNING]
 > 自定义内核可能导致硬件密钥认证失效：Google Wallet 感应支付、Play Integrity **STRONG** 及部分银行应用可能无法使用。解锁 Bootloader 会**清除全部数据**。刷入前请备份原厂 `boot.img`，风险自负。
 
+| ⬇️ 下载 | 📲 安装 |
+|---|---|
+| [下载最新 Release](https://github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases/latest)<br>你机型的内核 ZIP 与管理器 APK | 1. 用 [Kernel Flasher](https://github.com/fatalcoder524/KernelFlasher/releases) 刷入内核 ZIP<br>2. 安装管理器 APK<br>3. 重启<br>详见：[安装](#安装) |
+
 ## Release 内容
 
-- **内核**：`AK3_<机型>_….zip`，每个构建一个，用 Kernel Flasher 刷入。
-- **管理器**：`BakaSU_<build>_normal.apk`。
-- **NoMount Suite**（可选）：`00_NoMount-Module-vX.Y.Z.zip`，位于 Assets 列表顶部，见下文「NoMount Suite（可选）」一节。
+| | 文件 | 说明 |
+|---|---|---|
+| 内核 | `AK3_<机型>_….zip` | 每个构建一个，用 Kernel Flasher 刷入 |
+| 管理器 | `BakaSU_<build>_normal.apk` | 请使用此版本：其他构建的管理器无法与本内核通信 |
+| NoMount Suite（可选） | `00_NoMount-Module-vX.Y.Z.zip` | 位于 Assets 列表顶部，见下文「NoMount Suite（可选）」一节 |
+
+**[下载最新 Release](https://github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases/latest)**
 
 ## 功能
 
@@ -37,8 +47,8 @@
 | AutoFDO | – | – | – | – | ✅ |
 | MLGO 寄存器分配 | – | – | ☑️ | ✅ | ✅ |
 | Oryon CPU 调优（`-mcpu=oryon-1`） | – | – | – | ☑️ | ☑️ |
-| NTSync | ⚙️ | ⚙️ | ⚙️ | ⚙️ | ⚙️ |
-| Droidspaces | ⚙️ | ⚙️ | ⚙️ | ⚙️ | ⚙️ |
+| NTSync | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Droidspaces | ✅ | ✅ | ✅ | ✅ | ✅ |
 | 额外优化补丁 | ⚙️ | ⚙️ | ⚙️ | ⚙️ | ⚙️ |
 | -O3 编译 | ⚙️ | ⚙️ | ⚙️ | ⚙️ | ⚙️ |
 | Re-Kernel 模块 | ⚙️ | ⚙️ | ⚙️ | ⚙️ | ⚙️ |
@@ -82,6 +92,8 @@ NoMount Suite 是一个元模块。其他元模块会把模块文件挂载到系
 
 ## 更新与卸载
 
-- **更新**：刷入新的内核 ZIP；如使用 NoMount Suite，请一并更新，保持版本配套。
-- **系统 OTA** 会还原原厂内核，OTA 完成后重新刷入即可。
-- **卸载**：如使用 NoMount Suite，先在管理器中删除并重启；再刷回原厂 boot 镜像（或进行一次 OTA）。
+| | |
+|---|---|
+| **更新** | 刷入新的内核 ZIP；如使用 NoMount Suite，请一并更新，保持版本配套。 |
+| **系统 OTA 后** | OTA 会还原原厂内核，重新刷入即可。 |
+| **卸载** | 如使用 NoMount Suite，先在管理器中删除并重启；再刷回原厂 boot 镜像（或进行一次 OTA）。 |

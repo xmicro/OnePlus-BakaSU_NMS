@@ -76,16 +76,21 @@ inputs:
     required: false
     type: string
     default: main
+  enable_vpnhide:
+    description: 'Patch the VPNHide in-tree backend (CONFIG_VPNHIDE) into this build. Off by default. A device config key "vpnhide": true turns it on for that device without ticking this. The kernel half is INERT without soranerai''s daemon + LSPosed app on the phone, and it adds a fixed /dev/vpnhide_ctrl node that stat(2) answers to any app -- so do not tick it for a build you are not testing with the userspace installed.'
+    required: false
+    type: boolean
+    default: false
+  vpnhide_ref:
+    description: 'soranerai/vpnhide_next_backend ref to patch the in-tree VPNHide backend from. It goes in AFTER SUSFS and touches net/ and kernel/bpf/syscall.c only, so it shares no file with the NoMount cloaks, SUSFS or BBRv3 and needs no re-anchoring. The workflow resolves `pinned` to the commit in .github/pins.json before any job starts and passes the sha, so a rebuild patches in the same backend revision. Only pins the revision -- it does not enable anything.'
+    required: false
+    type: string
+    default: main
   patches_ref:
     description: 'kernel_patches branch/ref to source the _ghost/_hook/_pathhide cloaks and the apply script from (default main; set a test branch to validate before merge)'
     required: false
     type: string
     default: main
-  spoof_config_gz:
-    description: 'Report a stock config at /proc/config.gz instead of the real build config. config = honour each device config stock_config key, on = force for every device built, off = never.'
-    required: false
-    type: string
-    default: config
   github_token:
     description: 'GitHub Token'
     required: true
@@ -739,7 +744,6 @@ runs:
         FP_ADIOS: ${{ inputs.enable_adios }}
         FP_BORE: ${{ inputs.enable_bore }}
         FP_BORE_ON: ${{ inputs.bore_default_on }}
-        FP_SPOOF: ${{ inputs.spoof_config_gz }}
         FP_SUSFS: ${{ inputs.susfs_ref }}
         FP_NOMOUNT: ${{ inputs.nomount_ref }}
         FP_PATCHES: ${{ inputs.patches_ref }}
@@ -760,11 +764,11 @@ runs:
         cfg="$(jq -Sc 'del(.ktimestamp, .kcompiler, .stock_release)' <<<"$FP_CONFIG")"
         fp="$(printf '%s\0' \
           "$FP_OPT" "$FP_MLGO" "$FP_AFDO" "$FP_ADIOS" "$FP_BORE" "$FP_BORE_ON" \
-          "$FP_SPOOF" "$FP_SUSFS" "$FP_NOMOUNT" "$FP_PATCHES" "$cfg" \
+          "$FP_SUSFS" "$FP_NOMOUNT" "$FP_PATCHES" "$cfg" \
           | sha256sum | cut -c1-8)"
         echo "CCACHE_FLAG_FP=$fp" >> "$GITHUB_ENV"
         echo "ccache flag fingerprint: $fp"
-        echo "  opt=$FP_OPT mlgo=$FP_MLGO afdo=$FP_AFDO adios=$FP_ADIOS bore=$FP_BORE/$FP_BORE_ON spoof=$FP_SPOOF"
+        echo "  opt=$FP_OPT mlgo=$FP_MLGO afdo=$FP_AFDO adios=$FP_ADIOS bore=$FP_BORE/$FP_BORE_ON"
         echo "  susfs=$FP_SUSFS nomount=$FP_NOMOUNT patches=$FP_PATCHES ksu=$FP_KSU (not in fingerprint)"
         echo "  device config: $(sha256sum <<<"$cfg" | cut -c1-8) (configs/*.json minus ktimestamp)"
         echo "::endgroup::"
@@ -876,8 +880,8 @@ runs:
             git -C "$SUSFS_DIR" remote add origin "$SUSFS_URL"
             attempt=1
             until git -C "$SUSFS_DIR" fetch --depth 1 origin "$SUSFS_REF"; do
-              [ "$attempt" -lt 3 ] || { echo "::error::could not fetch susfs4ksu@$SUSFS_REF"; exit 1; }
-              sleep $((attempt++ * 5))
+              [ "$attempt" -lt 5 ] || { echo "::error::could not fetch susfs4ksu@$SUSFS_REF"; exit 1; }
+              sleep $((attempt++ * 15))
             done
             git -C "$SUSFS_DIR" checkout -q FETCH_HEAD
           else
@@ -906,85 +910,6 @@ runs:
 
         echo "✅ Dependencies cloned"
         echo "::endgroup::"
-
-    - name: 🫥 Snapshot the stock kernel config
-      shell: bash
-      run: |
-        set -uo pipefail
-        echo "::group::Snapshot the stock kernel config"
-
-        # Resolve the config.gz-spoof gate here, while the tree is still pristine:
-        # the first step to touch gki_defconfig is "Add KernelSU Next" below.
-        case '${{ inputs.spoof_config_gz }}' in
-          off) want=false ;;
-          on)  want=true ;;
-          *)   want="${OP_STOCK_CONFIG:-false}" ;;
-        esac
-        # Droidspaces turns on SYSVIPC, DEVTMPFS, PID_NS and POSIX_MQUEUE, every one of
-        # which stock leaves unset. A ds build that reports its real config hands any
-        # app a four-symbol diff against the device it claims to be, so the two travel
-        # together: ds on means the spoof is on, whatever the input asked for.
-        if [ "${OP_DS:-false}" = "true" ] && [ "$want" != "true" ]; then
-          echo "::notice title=config.gz spoof::forced on because Droidspaces is enabled for $OP_MODEL"
-          want=true
-        fi
-        echo "STOCK_CONFIG_WANT=$want" >> "$GITHUB_ENV"
-        if [ "$want" != "true" ]; then
-          echo "config.gz spoof off for $OP_MODEL — not snapshotting"
-          echo "::endgroup::"; exit 0
-        fi
-
-        # Resolve this model's OWN defconfig before any of our patches land. That is
-        # what its stock kernel's config.gz holds — every vendor and SoC symbol an
-        # AOSP GKI prebuilt knows nothing about — and it tracks the sublevel being
-        # built, so unlike a committed capture it cannot go stale.
-        OUT="${RUNNER_TEMP}/out-stock"
-        SNAP="${RUNNER_TEMP}/stock-snapshot.config"
-        rm -rf "$OUT"
-        ok=false
-        for flags in "ARCH=arm64 LLVM=1" "ARCH=arm64"; do
-          if make -C "$COMMON_KERNEL_FOLDER" $flags O="$OUT" gki_defconfig >/dev/null 2>&1; then
-            make -C "$COMMON_KERNEL_FOLDER" $flags O="$OUT" olddefconfig >/dev/null 2>&1 || true
-            ok=true
-            break
-          fi
-          echo "gki_defconfig with '$flags' did not resolve; trying the next form"
-          rm -rf "$OUT"
-        done
-
-        if [ "$ok" != "true" ] || [ ! -s "$OUT/.config" ]; then
-          echo "::warning title=config.gz spoof::could not resolve this model's stock defconfig; falling back to a committed capture or the GKI prebuilt"
-          rm -rf "$OUT"
-          echo "::endgroup::"; exit 0
-        fi
-        if ! head -n 5 "$OUT/.config" | grep -q "Kernel Configuration"; then
-          echo "::warning title=config.gz spoof::resolved defconfig has no kernel-config header; ignoring it"
-          rm -rf "$OUT"
-          echo "::endgroup::"; exit 0
-        fi
-
-        cp "$OUT/.config" "$SNAP"
-        rm -rf "$OUT"
-        echo "STOCK_SNAPSHOT=$SNAP" >> "$GITHUB_ENV"
-        # A copy for auditing, uploaded with the debug artifacts when debug is on.
-        cp "$SNAP" "$DEBUG_ARTIFACTS_FOLDER/stock_config_${OP_MODEL}.config" 2>/dev/null || true
-        # And one on its own, so a spoof_config_gz=on sweep can collect every model's
-        # stock config without turning on debug and dragging vmlinux along with it.
-        mkdir -p "$GITHUB_WORKSPACE/stock_config_snapshot"
-        cp "$SNAP" "$GITHUB_WORKSPACE/stock_config_snapshot/stock_config_${OP_MODEL}.config"
-        echo "✅ snapshot: $(wc -l < "$SNAP") lines, sha256 $(sha256sum "$SNAP" | cut -c1-16)"
-        echo "   $(sed -n 3p "$SNAP")"
-        echo "::endgroup::"
-
-    - name: Upload the stock config snapshot
-      if: ${{ env.STOCK_SNAPSHOT != '' }}
-      uses: actions/upload-artifact@v7
-      with:
-        name: stock-config-${{ env.OP_MODEL }}
-        path: ${{ github.workspace }}/stock_config_snapshot/stock_config_${{ env.OP_MODEL }}.config
-        if-no-files-found: ignore
-        retention-days: 7
-        compression-level: 9
 
     - name: Clean Up ABI Protected Exports
       shell: bash
@@ -1165,6 +1090,11 @@ runs:
           fi
         fi
 
+        TT="$KERNEL_PLATFORM_FOLDER/KernelSU/kernel/manager/throne_tracker.c"
+        if grep -q susfs_parse_sus_path_app_strings "$TT" 2>/dev/null; then
+          sed -i '0,/^#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER$/s//#ifdef CONFIG_KSU_SUSFS/' "$TT"
+        fi
+
         cd "$KERNEL_PLATFORM_FOLDER/KernelSU"
 
         KSU_COMMIT_SHA="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
@@ -1204,7 +1134,6 @@ runs:
         {
           printf '%s\n' 'CONFIG_KSU=y'
           printf '%s\n' 'CONFIG_KSU_MULTI_MANAGER_SUPPORT=y'
-          printf '%s\n' 'CONFIG_KSU_TOOLKIT_SUPPORT=y'
           printf 'CONFIG_KSU_FULL_NAME_FORMAT="%s-⚡Ultra⚡@BakaSU"\n' "${TAG_NAME}"
         } >> "$DEFCONFIG"
 
@@ -1291,6 +1220,38 @@ runs:
         bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" verify
         echo "::endgroup::"
 
+    # VPNHide is sequenced LAST of the hiding stages, and that is free rather
+    # than lucky: its injector edits net/ and kernel/bpf/syscall.c and nothing
+    # else, while NoMount, the cloaks and SUSFS live in fs/, security/selinux/
+    # and kernel/core_hook.c. The intersection is empty, so there is no
+    # re-anchoring in either direction -- unlike SUSFS, which lands inside
+    # functions NoMount has already edited and needs susfs_patch_surgery.py.
+    #
+    # Injection is structural, not `patch`: inject_modern.py resolves each
+    # target function by name and requires its anchor exactly once inside that
+    # function's span, so there is no fuzz and no .rej. What it CANNOT tell us
+    # is whether it ran over this tree at all, or whether upstream has added a
+    # site nobody here has looked at -- assert_vpnhide_sites.py does that, and
+    # fails the build on a hook in an unlisted function.
+    - name: Apply VPNHide
+      if: ${{ env.OP_VPNHIDE == 'true' || inputs.enable_vpnhide == true || inputs.enable_vpnhide == 'true' }}
+      shell: bash
+      env:
+        VPNHIDE_REF: ${{ inputs.vpnhide_ref }}
+        ANDROID_VERSION: ${{ env.OP_ANDROID_VERSION }}
+        KERNEL_VER: ${{ env.OP_KERNEL_VERSION }}
+      run: |
+        set -euo pipefail
+        echo "::group::Apply VPNHide"
+        echo "VPNHIDE_ON=true" >> "$GITHUB_ENV"
+        bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_vpnhide.sh" apply
+        bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_vpnhide.sh" record-version
+        # Empty intersection is the claim, so prove it instead of repeating it.
+        if [ "${OP_NMS}" = true ]; then
+          bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" verify
+        fi
+        echo "::endgroup::"
+
     - name: Add BBG
       if: ${{ env.OP_BBG == 'true' }}
       shell: bash
@@ -1325,6 +1286,8 @@ runs:
 
         patch -p1 --forward -F3 < "$BOUTEILLE_KERNEL_PATCHES_FOLDER/common/ktime_get_warn_once.patch"
         grep -q "WARN_ON_ONCE(timekeeping_suspended)" kernel/time/timekeeping.c
+        patch -p1 --forward -F3 < "$BOUTEILLE_KERNEL_PATCHES_FOLDER/common/seq_lseek_null_guard.patch"
+        grep -q "if (unlikely(!m))" fs/seq_file.c
         
         if [ "$OP_HMBIRD" = true ]; then
           echo "Patching hmbird!"
@@ -1431,7 +1394,7 @@ runs:
         set -euo pipefail
         echo "::group::Apply NTSync patch"
         cd "$COMMON_KERNEL_FOLDER"
-        NTSYNC_FOLDER="$KERNEL_PATCHES_FOLDER/common/ntsync"
+        NTSYNC_FOLDER="$BOUTEILLE_KERNEL_PATCHES_FOLDER/common/ntsync"
         GKI_KEY="${ANDROID_VER}-${KERNEL_VER}"
         BRANCH_SUFFIX=$(basename "$OP_BRANCH")
         
@@ -1688,17 +1651,45 @@ runs:
             ;;
         esac
         
+        echo "Keeping stock anon dev numbering"
+        case "$KERNEL_VER" in
+          5.10|5.15|6.1|6.6) patch -p1 --forward < "$BOUTEILLE_KERNEL_PATCHES_FOLDER/common/droidspaces/fix_anon_dev_order_$KERNEL_VER.patch" ;;
+          6.12) patch -p1 --forward < "$BOUTEILLE_KERNEL_PATCHES_FOLDER/common/droidspaces/fix_anon_dev_order_a16-6.12.patch" ;;
+        esac
+        # Only what Droidspaces adds moves: a filesystem stock already has keeps its number
+        defcfg="$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig"
+        if grep -qx 'CONFIG_POSIX_MQUEUE=y' "$defcfg"; then
+          sed -i 's/FS_USERNS_MOUNT | FS_ANON_DEV_HIGH,/FS_USERNS_MOUNT,/' ipc/mqueue.c
+          echo "mqueue is stock here, its number stays"
+        fi
+        if grep -qx 'CONFIG_DEVTMPFS=y' "$defcfg"; then
+          sed -i '/^\t\.fs_flags = FS_ANON_DEV_HIGH,$/d' drivers/base/devtmpfs.c
+          echo "devtmpfs is stock here, its number stays"
+        fi
+        
         echo "Patch to fix kernel panic caused by oplus_bsp_midas"
         patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/droidspaces/0001-Return-ghost-task-if-task-is-null-and-is-requested-b.patch"
+
+        echo "Capping pid_max at 32768 (oplus_bsp_sched_assist indexes a 32768-entry table by pid)"
+        sed -i -E 's/^((static )?int pid_max_max = )PID_MAX_LIMIT;/\1PID_MAX_DEFAULT;/' kernel/pid.c
+        grep -qE '^(static )?int pid_max_max = PID_MAX_DEFAULT;' kernel/pid.c
         
         cat >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" <<EOF
         CONFIG_SYSVIPC=y
-        CONFIG_DEVTMPFS=y
-        CONFIG_PID_NS=y
         CONFIG_POSIX_MQUEUE=y
-        CONFIG_NETFILTER_XT_TARGET_REJECT=y
+        CONFIG_IPC_NS=y
+        CONFIG_PID_NS=y
+        CONFIG_DEVTMPFS=y
+        CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y
+        CONFIG_IP6_NF_NAT=y
+        CONFIG_IP6_NF_TARGET_MASQUERADE=y
+        CONFIG_MACVLAN=y
+        CONFIG_IP_NF_TARGET_REJECT=y
+        CONFIG_IP6_NF_TARGET_REJECT=y
         CONFIG_NETFILTER_XT_TARGET_LOG=y
         CONFIG_NETFILTER_XT_MATCH_RECENT=y
+        CONFIG_TMPFS_POSIX_ACL=y
+        CONFIG_TMPFS_XATTR=y
         EOF
         
         if [ "${{ env.OP_RUST_BUILD }}" = "true" ]; then
@@ -1754,175 +1745,6 @@ runs:
         echo "ksu_type=${{ inputs.ksu_type }}" >> "$GITHUB_OUTPUT"
         echo "susfs_version=${SUSVER:-}" >> "$GITHUB_OUTPUT"
         echo "build_timestamp=${EFFECTIVE_BUILD_TIMESTAMP:-unknown}" >> "$GITHUB_OUTPUT"
-
-    - name: 🫥 Report a stock config at /proc/config.gz
-      shell: bash
-      run: |
-        set -uo pipefail
-        echo "::group::Spoof /proc/config.gz"
-
-        # The snapshot step above resolved the gate while the tree was pristine.
-        if [ "${STOCK_CONFIG_WANT:-false}" != "true" ]; then
-          echo "config.gz spoof off for $OP_MODEL — /proc/config.gz keeps the real build config"
-          echo "STOCK_CONFIG_SPOOF=off" >> "$GITHUB_ENV"
-          echo "::endgroup::"; exit 0
-        fi
-
-        # Best-effort throughout: a kernel that reports its real config still boots,
-        # one that fails to build does not.
-        skip() {
-          echo "::warning title=config.gz spoof skipped::$1"
-          echo "STOCK_CONFIG_SPOOF=skipped" >> "$GITHUB_ENV"
-          echo "::endgroup::"
-          exit 0
-        }
-
-        STOCK_DIR="$GITHUB_WORKSPACE/configs/stock_config"
-        STOCK="$(mktemp)"
-        SRC=""
-
-        if [ -f "$STOCK_DIR/${OP_MODEL}.config" ]; then
-          cp "$STOCK_DIR/${OP_MODEL}.config" "$STOCK" || skip "could not read $STOCK_DIR/${OP_MODEL}.config"
-          SRC="configs/stock_config/${OP_MODEL}.config"
-        elif [ -f "$STOCK_DIR/${ANDROID_VER}-${KERNEL_VER}.config" ]; then
-          cp "$STOCK_DIR/${ANDROID_VER}-${KERNEL_VER}.config" "$STOCK" || skip "could not read the ${ANDROID_VER}-${KERNEL_VER} family config"
-          SRC="configs/stock_config/${ANDROID_VER}-${KERNEL_VER}.config"
-        elif [ -n "${STOCK_SNAPSHOT:-}" ] && [ -s "${STOCK_SNAPSHOT}" ]; then
-          cp "$STOCK_SNAPSHOT" "$STOCK" || skip "could not read the stock defconfig snapshot"
-          SRC="stock defconfig resolved from this model's own tree"
-        else
-          # No capture committed for this model: fall back to the official AOSP GKI
-          # prebuilt kernel for this kernel version and read the config out of it.
-          # Right for a GKI target (the stock OP15 kernels ARE Google-built pure GKI),
-          # wrong for a vendor tree, which is why this whole step is opt-in per device.
-          MAJ="${ANDROID_VER#android}"
-          BASE="https://android.googlesource.com/kernel/prebuilts/${KERNEL_VER}/arm64"
-          IMG="$(mktemp)"
-          for REF in "refs/heads/main" "refs/heads/android${MAJ}-release"; do
-            echo "Fetching GKI prebuilt kernel-${KERNEL_VER}-gz @ ${REF}"
-            if curl -fsSL --retry 3 --retry-delay 5 --max-time 600 \
-                 "${BASE}/+/${REF}/kernel-${KERNEL_VER}-gz?format=TEXT" | base64 -d > "$IMG" \
-               && [ -s "$IMG" ]; then
-              break
-            fi
-            : > "$IMG"
-          done
-          [ -s "$IMG" ] || skip "no committed stock config for $OP_MODEL and no GKI prebuilt for ${KERNEL_VER}"
-          sh "$COMMON_KERNEL_FOLDER/scripts/extract-ikconfig" "$IMG" > "$STOCK" \
-            || skip "extract-ikconfig failed on kernel-${KERNEL_VER}-gz"
-          SRC="AOSP GKI prebuilt kernel-${KERNEL_VER}-gz"
-        fi
-
-        [ -s "$STOCK" ] && head -n 5 "$STOCK" | grep -q "Kernel Configuration" \
-          || skip "stock config is empty or carries no kernel-config header ($SRC)"
-
-        markers="$(grep -cE 'CONFIG_KSU|CONFIG_NOMOUNT|SUSFS|SCHED_BORE' "$STOCK" || true)"
-        if [ "${markers:-0}" != "0" ]; then
-          echo "::warning title=config.gz spoof::stock config carries ${markers} root marker(s) — check $SRC"
-        fi
-
-        # A config.gz headed 6.12.23 under a 6.12.58 banner is a tell of its own, so
-        # align the header with the kernel actually being built.
-        if [ -n "${TKERNEL_VER:-}" ] && ! grep -q "^# Linux/arm64 ${TKERNEL_VER} Kernel Configuration$" "$STOCK"; then
-          echo "   header was not ${TKERNEL_VER}; rewriting it to match the kernel being built"
-          sed -i "s|^# Linux/arm64 [^ ]* Kernel Configuration$|# Linux/arm64 ${TKERNEL_VER} Kernel Configuration|" "$STOCK"
-        fi
-
-        # /proc/version carries the REAL compiler (LINUX_COMPILER is generated from
-        # CONFIG_CC_VERSION_TEXT at build time) and is not spoofed, so a stock config
-        # naming a different clang contradicts the banner with nothing but a local
-        # read. Align that one key; LOCALVERSION stays stock, which is consistent
-        # because uname -r is already spoofed to the stock string.
-        # CC_VERSION_TEXT alone is not enough: CLANG_VERSION, LLD_VERSION and
-        # AS_VERSION encode the same toolchain as major*10000+minor*100+patch, so a
-        # capture realigned on one key reads 'clang version 20.0.0' beside
-        # CONFIG_CLANG_VERSION=190001 and contradicts itself without any outside
-        # reference. Align the whole family, and only keys the config already has.
-        if grep -q '^CONFIG_CC_VERSION_TEXT=' "$STOCK"; then
-          cc_text="$(clang --version 2>/dev/null | head -n 1 || true)"
-          lld_text="$(ld.lld --version 2>/dev/null | head -n 1 || true)"
-          rustc_text="$(rustc --version 2>/dev/null | head -n 1 || true)"
-          if [ -n "$cc_text" ]; then
-            CC_TEXT="$cc_text" LLD_TEXT="$lld_text" RUSTC_TEXT="$rustc_text" \
-            python3 - "$STOCK" <<'PY' || echo "::warning title=config.gz spoof::could not align the toolchain keys"
-        import os, re, sys
-
-        path = sys.argv[1]
-        cc = os.environ["CC_TEXT"]
-        lld = os.environ.get("LLD_TEXT", "")
-        rustc = os.environ.get("RUSTC_TEXT", "")
-
-        def code(text):
-            m = re.search(r"(\d+)\.(\d+)\.(\d+)", text or "")
-            if not m:
-                return None
-            major, minor, patch = (int(x) for x in m.groups())
-            return major * 10000 + minor * 100 + patch
-
-        subs = {"CONFIG_CC_VERSION_TEXT": '"%s"' % cc}
-        cc_code = code(cc)
-        if cc_code is not None:
-            subs["CONFIG_CLANG_VERSION"] = str(cc_code)
-            subs["CONFIG_AS_VERSION"] = str(cc_code)
-        lld_code = code(lld)
-        if lld_code is not None:
-            subs["CONFIG_LLD_VERSION"] = str(lld_code)
-        if rustc:
-            subs["CONFIG_RUSTC_VERSION_TEXT"] = '"%s"' % rustc
-            m = re.search(r"(\d+)\.(\d+)\.(\d+)", rustc)
-            if m:
-                major, minor, patch = (int(x) for x in m.groups())
-                subs["CONFIG_RUSTC_VERSION"] = str(major * 100000 + minor * 100 + patch)
-
-        out, hit = [], []
-        for line in open(path):
-            key = line.split("=", 1)[0]
-            if key in subs:
-                line = "%s=%s\n" % (key, subs[key])
-                hit.append(key)
-            out.append(line)
-        open(path, "w").writelines(out)
-        print("   toolchain aligned: %s" % ", ".join(sorted(hit)))
-        PY
-          else
-            echo "::warning title=config.gz spoof::clang not resolvable here; the toolchain keys stay at their stock values"
-          fi
-        fi
-
-        install -m 0644 "$STOCK" "$COMMON_KERNEL_FOLDER/arch/arm64/configs/stock_defconfig" \
-          || skip "could not install arch/arm64/configs/stock_defconfig"
-
-        MK="$COMMON_KERNEL_FOLDER/kernel/Makefile"
-        [ -f "$MK" ] || skip "$MK not found"
-
-        # Repoint the IKCONFIG blob at the stock config. The real .config still drives
-        # the compile, so every feature stays built in and working — only what
-        # /proc/config.gz hands out changes. 5.19+ trees build config_data then gzip it;
-        # older ones gzip $(KCONFIG_CONFIG) straight into config_data.gz.
-        NEW='$(srctree)/arch/arm64/configs/stock_defconfig'
-        patched=""
-        for tgt in 'config_data' 'config_data.gz'; do
-          if grep -qF "\$(obj)/${tgt}: \$(KCONFIG_CONFIG) FORCE" "$MK"; then
-            sed -i "s|\$(obj)/${tgt}: \$(KCONFIG_CONFIG) FORCE|\$(obj)/${tgt}: ${NEW} FORCE|" "$MK"
-            grep -qF "\$(obj)/${tgt}: ${NEW} FORCE" "$MK" || skip "the ${tgt} rule did not take"
-            patched="$tgt"
-            break
-          fi
-        done
-        [ -n "$patched" ] || skip "no config_data rule to repoint in kernel/Makefile"
-
-        # kernel/configs.c pulls the blob in with .incbin, which ccache cannot see: a
-        # cached configs.o from an earlier build would serve the REAL config.gz. A
-        # per-build -D forces that one object to miss the cache.
-        if ! grep -q '__STOCK_CONFIG_STAMP__' "$MK"; then
-          printf '\nCFLAGS_configs.o += -D__STOCK_CONFIG_STAMP__=%s\n' "$(date -u +%s)" >> "$MK"
-        fi
-
-        echo "STOCK_CONFIG_SPOOF=$SRC" >> "$GITHUB_ENV"
-        echo "✅ /proc/config.gz will report the stock config"
-        echo "   source: $SRC ($(wc -l < "$STOCK") lines)"
-        echo "   rule:   $(grep -nF "\$(obj)/${patched}: ${NEW} FORCE" "$MK")"
-        echo "::endgroup::"
 
     - name: Customize Kernel Branding
       shell: bash
@@ -2505,6 +2327,7 @@ runs:
           nms/sm8750|nms/sm8850|nms/sm8845)
             if echo 'int main(void){return 0;}' | clang -mcpu=oryon-1 --target=aarch64-linux-gnu -fsyntax-only -x c - >/dev/null 2>&1; then
               KCFLAGS_EXTRA="-mcpu=oryon-1 ${KCFLAGS_EXTRA}"
+              ORYON_ON=true
               echo "🧠 -mcpu=oryon-1 enabled for $OP_BRANCH"
             else
               echo "::warning::$CLANG_VERSION does not accept -mcpu=oryon-1; building $OP_BRANCH generic"
@@ -2693,7 +2516,7 @@ runs:
             || { echo "::error::${sym} must remain enabled for the Android app sandbox"; exit 1; }
         done
 
-        for sym in CONFIG_KSU CONFIG_KSU_MULTI_MANAGER_SUPPORT CONFIG_KSU_TOOLKIT_SUPPORT; do
+        for sym in CONFIG_KSU CONFIG_KSU_MULTI_MANAGER_SUPPORT; do
           grep -q "^${sym}=y" "$OUT/.config" \
             || { echo "::error::${sym} was dropped by olddefconfig (not defined by the KSU source?)"; exit 1; }
         done
@@ -2715,6 +2538,15 @@ runs:
         if [ "$OP_NMS" = true ]; then
           bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" assert-config
         fi
+
+        # Same trap as the SUSFS symbols above: every injected VPNHide site is
+        # inside #ifdef CONFIG_VPNHIDE, so an unmet dependency in
+        # security/vpnhide/Kconfig means olddefconfig drops the symbol and the
+        # kernel builds green while hiding nothing.
+        if [ "${VPNHIDE_ON:-false}" = true ]; then
+          KERNEL_CONFIG_FILE="$OUT/.config" \
+            bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_vpnhide.sh" assert-config
+        fi
         
         KCFLAGS="$KCFLAGS -Wno-error -pipe ${KCFLAGS_EXTRA}"
         KCPPFLAGS="$KCPPFLAGS -DCONFIG_OPTIMIZE_INLINING"
@@ -2730,6 +2562,7 @@ runs:
         echo "KCPPFLAGS: ${KCPPFLAGS:0:150}..."
         if [ "$AFDO_ON" = true ]; then echo "AutoFDO: $AFDO_PROFILE"; else echo "AutoFDO: off"; fi
         echo "MLGO: $MLGO_ON (route: $MLGO_ROUTE)"
+        printf 'afdo=%s\nmlgo=%s\noryon=%s\n' "$AFDO_ON" "$MLGO_ON" "${ORYON_ON:-false}" > "$RUNNER_TEMP/codegen.txt"
         echo "Timestamp: $KBUILD_BUILD_TIMESTAMP"
         echo "Workspace: $WORKSPACE"
         
@@ -2855,6 +2688,25 @@ runs:
           echo "::error::KMI broken on ${OP_MODEL:-device}: $s. Stock vendor modules that import these symbols would not load."
           exit 1
         fi
+
+    - name: Droidspaces config check
+      if: ${{ always() && env.OP_DS == 'true' && steps.build_kernel_step.outcome == 'success' }}
+      shell: bash
+      run: |
+        # Kconfig drops an option whose dependencies are unmet without saying so.
+        cd "$COMMON_KERNEL_FOLDER"
+        missing=()
+        for o in SYSVIPC POSIX_MQUEUE IPC_NS PID_NS DEVTMPFS NETFILTER_XT_MATCH_ADDRTYPE IP6_NF_NAT \
+                 IP6_NF_TARGET_MASQUERADE MACVLAN IP_NF_TARGET_REJECT IP6_NF_TARGET_REJECT \
+                 NETFILTER_XT_TARGET_LOG NETFILTER_XT_MATCH_RECENT TMPFS_POSIX_ACL TMPFS_XATTR; do
+          grep -qx "CONFIG_$o=y" out/.config || missing+=("$o")
+        done
+        if [ ${#missing[@]} -eq 0 ]; then
+          echo "Droidspaces: all 15 options on"
+        else
+          echo "::warning::Droidspaces options not on for ${OP_MODEL:-device}: ${missing[*]}"
+        fi
+        echo "### 💻 Droidspaces (${OP_MODEL:-device}): ${missing[*]:-all 15 options on}" >> "$GITHUB_STEP_SUMMARY"
 
     - name: Verify inte overlay was baked
       if: ${{ env.INTE_OVERLAY_EMBEDDED == '1' }}
@@ -3211,6 +3063,9 @@ runs:
           if [ "${{ env.OP_NMS }}" = true ]; then
             echo "NoMount Version: ${NMVER:-unknown}"
           fi
+          if [ "${{ env.VPNHIDE_ON }}" = true ]; then
+            echo "VPNHide Version: ${VHVER:-unknown} (kernel half only; inert without the daemon + app)"
+          fi
           if [ "${{ env.SUSFS_ON }}" = true ]; then
             echo "SUSFS Version: ${SUSVER:-unknown}"
             echo "SUSFS commit SHA: ${SUSFS_COMMIT_SHA:-unknown}"
@@ -3229,7 +3084,6 @@ runs:
           echo "Unicode Fix: ${{ env.OP_UNICODE }}"
           echo "NTSync: ${{ env.OP_NTSYNC }}"
           echo "Droidspaces: ${{ env.OP_DS }}"
-          echo "config.gz: ${{ env.STOCK_CONFIG_SPOOF }}"
           echo ""
           echo "=== KMI check ==="
           echo "${KMI_SUMMARY:-not run}"
@@ -3257,6 +3111,7 @@ runs:
         SUM_HEAD="🎯 <b>${{ env.OP_MODEL }}</b> — ${{ steps.save_metadata.outputs.kernel_version }}"
         SUM_HEAD="${SUM_HEAD} · ⚡BakaSU ${KSUVER:-?}"
         if [ "${{ env.OP_NMS }}" = true ]; then SUM_HEAD="${SUM_HEAD} · NoMount ${NMVER:-?}"; fi
+        if [ "${{ env.VPNHIDE_ON }}" = true ]; then SUM_HEAD="${SUM_HEAD} · VPNHide ${VHVER:-?}"; fi
         if [ "${{ env.SUSFS_ON }}" = true ]; then SUM_HEAD="${SUM_HEAD} · SUSFS ${SUSVER:-?}"; fi
         SUM_HEAD="${SUM_HEAD} · ⏱ ${{ steps.collect_stats.outputs.build_time }}s"
         if [ "${{ steps.collect_stats.outputs.warnings_count }}" != "0" ]; then
@@ -3288,6 +3143,9 @@ runs:
           if [ "${{ env.OP_NMS }}" = true ]; then
             echo "| **NoMount Version** | ${NMVER:-unknown} |"
           fi
+          if [ "${{ env.VPNHIDE_ON }}" = true ]; then
+            echo "| **VPNHide Version** | ${VHVER:-unknown} (kernel half only) |"
+          fi
           if [ "${{ env.SUSFS_ON }}" = true ]; then
             echo "| **SUSFS Version** | ${SUSVER:-unknown} |"
             echo "| **SUSFS Commit** | [\`${SUSFS_COMMIT_SHA:0:8}\`](https://gitlab.com/simonpunk/susfs4ksu/-/commit/${SUSFS_COMMIT_SHA}) |"
@@ -3308,7 +3166,6 @@ runs:
           echo "| **Unicode Fix** | ${{ env.OP_UNICODE }} |"
           echo "| **NTSync** | ${{ env.OP_NTSYNC }} |"
           echo "| **Droidspaces** | ${{ env.OP_DS }} |"
-          echo "| **config.gz** | ${{ env.STOCK_CONFIG_SPOOF }} |"
           
           echo ""
           echo "#### 📊 Build Metrics"
@@ -3362,6 +3219,25 @@ runs:
         compression-level: 0
         retention-days: 7
 
+
+    - name: Record codegen flags
+      id: codegen
+      if: success() && steps.create_zip.conclusion == 'success'
+      shell: bash
+      run: |
+        n="${ZIP_NAME%.zip}.codegen"
+        cp "$RUNNER_TEMP/codegen.txt" "${{ env.ARTIFACTS_FOLDER }}/$n" 2>/dev/null || : > "${{ env.ARTIFACTS_FOLDER }}/$n"
+        echo "name=$n" >> "$GITHUB_OUTPUT"
+
+    - name: Upload codegen flags
+      if: success() && steps.codegen.conclusion == 'success'
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ steps.codegen.outputs.name }}
+        path: ${{ env.ARTIFACTS_FOLDER }}/${{ steps.codegen.outputs.name }}
+        archive: false
+        compression-level: 0
+        retention-days: 7
 
     - name: Upload ccache log
       if: success() && inputs.debug == 'true' && steps.build_kernel_step.conclusion == 'success'

@@ -1,7 +1,10 @@
-- **New kernels:** 6.1.157 for the OnePlus 12, Ace 3 Pro, Ace 3V, Ace 5, Pad 2, Pad Go 2 and Pad Pro · 5.15.197 for the OnePlus Open and Ace 3 · 6.6.118 for the Nord 6 · 6.12.69 for the Ace 6 Ultra.
-- <mark>**OnePlus 15 family on 6.12.69 firmware:**</mark> the 15, 15T, 15R, Ace 6T, Pad 3 Pro and Pad 4 share one zip, `AK3_OP-SNAPDRAGON_…`. Flash 6.12.69, 6.12.81 or the new 6.12.92: all three show `uname -r` as 6.12.69, so Play Integrity stays green.
-- **13T, Ace 5 Pro, Ace 5 Ultra, Ace 6:** built from the AOSP 6.6.118 source.
-- **CVE fixes, 23 → 25:** the wacom HID use-after-free pair (CVE-2026-99490/99491) on every kernel, and CVE-2026-98260 now on 5.10 and 5.15 too.
-- **SUSFS v2.4.0** moved to the 2026-12-08 commit, which fixes a cred leak in KernelSU's su compat.
-- **NoMount 1.36.12:** O_DIRECT and direct reads, directory stat and ioctls on injected files now behave as stock. NoMount Suite v1.3.221 is attached.
-- **BakaSU** 35300 → 35307.
+- **New kernels:** 5.10.246 for the OnePlus 11R · 5.15.197 for the Nord CE4 · 6.1.141 for the Pad Pro · 6.1.157 for the Nord CE6 and Turbo 6V · 6.1.172 for the Nord CE5 · 6.6.118 for the Turbo 6 · 6.12.58 for the 15R.
+- **13R, 13T, Ace 5, Ace 5 Ultra, Ace 6:** `uname -r` matches their latest OTAs, so Play Integrity stays green.
+- <mark>**VPNHide, new and opt-in:**</mark> hides a VPN from selected apps. Off on every device. It needs [VPNHide Next](https://github.com/soranerai/vpnhide_next)'s daemon and LSPosed app; without them its `/dev/vpnhide_ctrl` node makes you more detectable, not less.
+- **Droidspaces and NTSync** on for every device, with stock device numbers kept.
+- **BORE 7.0.2** on 6.12.
+- **NoMount 1.36.14:** close events as stock, faster big dirs, and concealed apps' priority calls answer as stock. NoMount Suite v1.3.222 is attached.
+- **SUSFS v2.4.0** moved to the 2026-12-13 commit (KernelSU sync, symbol list update).
+- **CVE-2026-63808** (exfat) now on 5.10 and 6.1 too · still 25 unique fixes.
+- **Pinned sources:** `.github/pins.json` pins BakaSU (`963810b7`), VPNHide (`6022782`) and SUSFS per KMI, so a rebuilt tag uses the same sources.
+- **BakaSU** 35307 → 35309.
