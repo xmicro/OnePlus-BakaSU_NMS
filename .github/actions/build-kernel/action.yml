@@ -435,7 +435,7 @@ runs:
         MSM_KERNEL_DIR="$KERNEL_PLATFORM_DIR/msm-kernel"
         AK3_DIR="$CONFIG_DIR/AnyKernel3"
         DEBUG_ARTIFACTS_DIR="$GITHUB_WORKSPACE/debug_artifacts"
-        KERNEL_PATCHES_DIR="$GITHUB_WORKSPACE/kernel_patches"
+        KERNEL_PATCHES_DIR="$GITHUB_WORKSPACE/bouton_kernel_patches"
         KSU_DIR="$KERNEL_PLATFORM_DIR/KernelSU"
         mkdir -p "$ARTIFACTS_DIR"
         mkdir -p "$DEBUG_ARTIFACTS_DIR"
@@ -856,7 +856,6 @@ runs:
           return 1
         }
         
-        retry_clone "https://github.com/WildKernels/kernel_patches.git" "main" "1"
         _pref="${{ inputs.patches_ref }}"
         retry_clone "https://github.com/Bouteillepleine/kernel_patches.git" "${_pref:-main}" "1" "bouton_kernel_patches"
         echo "kernel_patches ref: ${_pref:-main}"
@@ -1894,7 +1893,10 @@ runs:
         PATCHFILE="$MODDIR/0001-module-Add-module-intercept-and-overlay-mechanism-${ANDROID_VER}-${KERNEL_VER}.patch"
         payloads=()
         KO="$MODDIR/modules/inte_${ANDROID_VER}-${KERNEL_VER}.ko"
-        if [ -f "$KO" ]; then payloads+=("$KO|inte.ko"); else echo "No committed inte.ko for ${ANDROID_VER}-${KERNEL_VER}"; fi
+        KMI_GEN=$(sed -n 's/^KMI_GENERATION=//p' "$COMMON_KERNEL_FOLDER/build.config.constants" 2>/dev/null || true)
+        if [ ! -f "$KO" ]; then echo "No committed inte.ko for ${ANDROID_VER}-${KERNEL_VER}"
+        elif [ "$KMI_GEN" != 6 ]; then echo "inte.ko is KMI gen 6, this tree is gen ${KMI_GEN:-unknown}; not embedding"
+        else payloads+=("$KO|inte.ko"); fi
         if [ ${#payloads[@]} -eq 0 ]; then
           echo "No module_overlay payloads; skipping."
           exit 0
@@ -2562,7 +2564,6 @@ runs:
         echo "KCPPFLAGS: ${KCPPFLAGS:0:150}..."
         if [ "$AFDO_ON" = true ]; then echo "AutoFDO: $AFDO_PROFILE"; else echo "AutoFDO: off"; fi
         echo "MLGO: $MLGO_ON (route: $MLGO_ROUTE)"
-        printf 'afdo=%s\nmlgo=%s\noryon=%s\n' "$AFDO_ON" "$MLGO_ON" "${ORYON_ON:-false}" > "$RUNNER_TEMP/codegen.txt"
         echo "Timestamp: $KBUILD_BUILD_TIMESTAMP"
         echo "Workspace: $WORKSPACE"
         
@@ -3215,26 +3216,6 @@ runs:
       with:
         name: ${{ env.ZIP_NAME }}
         path: ${{ env.ARTIFACTS_FOLDER }}/${{ env.ZIP_NAME }}
-        archive: false
-        compression-level: 0
-        retention-days: 7
-
-
-    - name: Record codegen flags
-      id: codegen
-      if: success() && steps.create_zip.conclusion == 'success'
-      shell: bash
-      run: |
-        n="${ZIP_NAME%.zip}.codegen"
-        cp "$RUNNER_TEMP/codegen.txt" "${{ env.ARTIFACTS_FOLDER }}/$n" 2>/dev/null || : > "${{ env.ARTIFACTS_FOLDER }}/$n"
-        echo "name=$n" >> "$GITHUB_OUTPUT"
-
-    - name: Upload codegen flags
-      if: success() && steps.codegen.conclusion == 'success'
-      uses: actions/upload-artifact@v7
-      with:
-        name: ${{ steps.codegen.outputs.name }}
-        path: ${{ env.ARTIFACTS_FOLDER }}/${{ steps.codegen.outputs.name }}
         archive: false
         compression-level: 0
         retention-days: 7
