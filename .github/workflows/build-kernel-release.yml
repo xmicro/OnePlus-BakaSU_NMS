@@ -143,6 +143,8 @@ jobs:
       susfs_version: ${{ steps.set-matrix.outputs.susfs_version }}
       susfs_plan: ${{ steps.set-matrix.outputs.susfs_plan }}
       vpnhide_sha: ${{ steps.set-matrix.outputs.vpnhide_sha }}
+      patches_ref: ${{ steps.set-matrix.outputs.patches_ref }}
+      nomount_ref: ${{ steps.set-matrix.outputs.nomount_ref }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_HTTP_TIMEOUT: 600
@@ -155,6 +157,8 @@ jobs:
         shell: bash
         env:
           BUILD_TIMESTAMP_INPUT: ${{ github.event.inputs.build_timestamp }}
+          IN_PATCHES_REF: ${{ inputs.patches_ref }}
+          IN_NOMOUNT_REF: ${{ inputs.nomount_ref }}
         run: |
           set -euo pipefail
           echo "::group::Matrix generation"
@@ -185,6 +189,22 @@ jobs:
             [[ "$vpnhide_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::.github/pins.json vpnhide.sha is not a commit sha"; exit 1; }
           fi
           echo "vpnhide_sha=$vpnhide_sha" >> "$GITHUB_OUTPUT"
+
+          # One kernel_patches and one NoMount commit for every device in the run.
+          commit_of() {
+            local try sha=""
+            for try in 1 2 3; do
+              sha="$(gh api "repos/Bouteillepleine/$1/commits/$(jq -rn --arg r "${2:-main}" '$r|@uri')" --jq .sha)" && break
+              sleep $((try * 5))
+            done
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::$1 ref '${2:-main}' not found" >&2; return 1; }
+            echo "$1: ${2:-main} = $sha" >&2
+            echo "$sha"
+          }
+          patches_ref="$(commit_of kernel_patches "$IN_PATCHES_REF")" || exit 1
+          nomount_ref="$(commit_of NoMount-Suite "$IN_NOMOUNT_REF")" || exit 1
+          echo "patches_ref=$patches_ref" >> "$GITHUB_OUTPUT"
+          echo "nomount_ref=$nomount_ref" >> "$GITHUB_OUTPUT"
           echo "ksu_options_normalized=$ksu_options_normalized" >> $GITHUB_OUTPUT
           
           echo "[" > matrix.json
@@ -199,6 +219,9 @@ jobs:
             fi
           done
           echo "]" >> matrix.json
+          # "hold" in a config keeps that kernel out of every build
+          jq -r '.[] | select(.hold) | "::notice::\(.model) is on hold: \(.hold)"' matrix.json
+          jq 'map(select(.hold | not))' matrix.json > matrix.tmp && mv matrix.tmp matrix.json
           
           jq_filter="."
           
@@ -373,23 +396,7 @@ jobs:
           active_gki_keys_csv=$(IFS=','; echo "${active_keys[*]:-}")
           echo "active_gki_keys=$active_gki_keys_csv" >> "$GITHUB_OUTPUT"
 
-          NM_HDR_URL="https://raw.githubusercontent.com/Bouteillepleine/NoMount-Suite/${{ inputs.nomount_ref || 'main' }}/hookless/src/nomount.h"
-          nomount_version="unknown"
-
-          for attempt in 1 2 3; do
-            hdr="$(curl -fsSL --max-time 30 "$NM_HDR_URL" || true)"
-            if [ -n "$hdr" ]; then
-              nomount_version="$(printf '%s\n' "$hdr" \
-                | sed -n 's/^#define[[:space:]]\+NM_MODULE_VERSION[[:space:]]\+"\([^"]*\)".*/\1/p' \
-                | head -n1)"
-              if [ -n "$nomount_version" ]; then
-                break
-              fi
-            fi
-            nomount_version="unknown"
-            echo "  ⚠️  Attempt $attempt: could not read NM_MODULE_VERSION, retrying..."
-            sleep 5
-          done
+          nomount_version="$(bash .github/scripts/nomount_version.sh "$nomount_ref")" || nomount_version="unknown"
 
           echo "  ✅ NoMount version: $nomount_version"
 
@@ -504,7 +511,7 @@ jobs:
           # Fixes per KMI in the series this run builds against: unique NNNN-CVE-* patches,
           # plus the 6.12 rtmutex fix that has its own step. Empty on API failure.
           cve_counts=""; cve_all=""
-          cve_ref="${{ inputs.patches_ref || 'main' }}"
+          cve_ref="${{ steps.set-matrix.outputs.patches_ref }}"
           for k in 5.10 5.15 6.1 6.6 6.12; do
             ids=$(gh api "repos/Bouteillepleine/kernel_patches/contents/common/cve/$k?ref=$cve_ref" \
                   --jq '[.[].name | select(test("^[0-9]{4}-CVE-[0-9]+-[0-9]+(\\.v[0-9]+)?\\.patch$")) | capture("^[0-9]{4}-(?<c>CVE-[0-9]+-[0-9]+)").c] | unique | .[]' 2>/dev/null) || { cve_counts=""; cve_all=""; break; }
@@ -533,7 +540,7 @@ jobs:
             echo "| 🧰 ADIOS | ${{ inputs.enable_adios && '✅' || '❌' }} |"
             echo "| 🧠 BORE scheduler | ${{ inputs.enable_bore && '✅' || '❌' }}${{ inputs.enable_bore && (inputs.bore_default_on && ' · active at boot' || ' · dormant, /proc/sys/kernel/sched_bore') || '' }} |"
             echo "| ⚡ Codegen | AutoFDO + MLGO applied automatically wherever the tree ships a profile and the toolchain carries the model |"
-            echo "| 🛡️ CVE backports | ${cve_counts:+$cve_counts · }critical fixes from \`kernel_patches/common/cve/<kmi>\` @ \`${{ inputs.patches_ref || 'main' }}\` · per-device result below |"
+            echo "| 🛡️ CVE backports | ${cve_counts:+$cve_counts · }critical fixes from \`kernel_patches/common/cve/<kmi>\` @ \`$(cut -c1-12 <<<'${{ steps.set-matrix.outputs.patches_ref }}')\` · per-device result below |"
             echo "| 🕵️ VPNHide | ${{ inputs.enable_vpnhide && '✅ requested · kernel half only, needs the daemon + app' || '❌ · per-device `vpnhide` key only' }} |"
             echo "| 🧊 Re-Kernel module | ${{ inputs.rekernel_module && '✅ · \`ReKernel_DEVICE_….zip\` per device' || '❌' }} |"
             echo "| 🐞 Debug artifacts | ${{ inputs.debug && '✅' || '❌' }} |"
@@ -567,8 +574,8 @@ jobs:
         run: |
           set -uo pipefail
           echo "::group::Download ccache"
-          url="https://raw.githubusercontent.com/Bouteillepleine/kernel_patches/refs/heads/main/ccache/ccache-x86-64"
-          sha="a982760c65a46c54bbe57868fd869ae7ceeeea515a36f83d4dcce145727019c4"
+          url="https://github.com/Bouteillepleine/kernel_patches/releases/download/ccache-ecs-4be18dd2-3a259c31/ccache-x86-64"
+          sha="608f113d54e326cf40d3d94f943b0906a9874b28e4b6d45e9f7245e0a1875d47"
           ok=0
           for attempt in 1 2 3 4 5 6; do
             if curl -LfsS --connect-timeout 30 --max-time 120 -H "User-Agent: Mozilla/5.0" "$url" -o ccache && [ -s ccache ]; then
@@ -768,8 +775,8 @@ jobs:
           susfs_ref: ${{ matrix.susfs_sha || inputs.susfs_ref }}
           clean: ${{ inputs.clean_build }}
           debug: ${{ inputs.debug }}
-          nomount_ref: ${{ inputs.nomount_ref }}
-          patches_ref: ${{ inputs.patches_ref }}
+          nomount_ref: ${{ needs.set-op-model.outputs.nomount_ref }}
+          patches_ref: ${{ needs.set-op-model.outputs.patches_ref }}
           enable_vpnhide: ${{ inputs.enable_vpnhide }}
           vpnhide_ref: ${{ needs.set-op-model.outputs.vpnhide_sha || inputs.vpnhide_ref }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -856,10 +863,7 @@ jobs:
             fi
             kmi="${{ steps.build.outputs.kmi_check || env.KMI_SUMMARY }}"
             if [ -n "$kmi" ]; then
-              if [[ "$kmi" == "not run"* ]]; then mark="➖"
-              elif [[ "$kmi" == *"· 0 CRC changed"* && ( "$kmi" != *missing* || "$kmi" == *"· 0 missing"* ) ]]; then mark="✅"
-              else mark="❌"; fi
-              echo "| **🧬 KMI check (${{ matrix.model }})** | $mark $kmi |" >> $GITHUB_STEP_SUMMARY
+              echo "| **🧬 KMI check (${{ matrix.model }})** | $kmi |" >> $GITHUB_STEP_SUMMARY
             fi
             
             cat >> $GITHUB_STEP_SUMMARY << EOF
@@ -1006,7 +1010,25 @@ jobs:
                         gh api --paginate "repos/$REPO_OWNER/$REPO_NAME/releases" --jq '.[].tag_name'
                       } | sed -n "s/^${TB_RE}-r\([0-9][0-9]*\)$/\1/p" | sort -n | tail -1 )
 
-          NEW_TAG="${TAG_BASE}-r$(( ${LATEST_N:-0} + 1 ))"
+          # Claim the tag ref atomically: GitHub refuses a ref that exists, so
+          # parallel releases each get their own -rN.
+          SHA="${{ github.sha }}"
+          HEAD_SHA=$(gh api "repos/$REPO_OWNER/$REPO_NAME/commits/${{ github.ref_name }}" --jq .sha 2>/dev/null || true)
+          if [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then SHA="$HEAD_SHA"; fi
+          N=$(( ${LATEST_N:-0} + 1 ))
+          ERR=$(mktemp)
+          for try in 1 2 3 4 5 6 7 8 9 10; do
+            if gh api -X POST "repos/$REPO_OWNER/$REPO_NAME/git/refs" \
+                 -f ref="refs/tags/${TAG_BASE}-r${N}" -f sha="$SHA" >/dev/null 2>"$ERR"; then
+              break
+            fi
+            if ! grep -q 'Reference already exists' "$ERR"; then
+              echo "::warning::Tag claim failed, using ${TAG_BASE}-r${N} unclaimed: $(cat "$ERR")"; break
+            fi
+            if [ "$try" = 10 ]; then echo "::error::Could not claim a ${TAG_BASE}-rN tag"; exit 1; fi
+            N=$(( N + 1 ))
+          done
+          NEW_TAG="${TAG_BASE}-r${N}"
 
           echo "New tag: $NEW_TAG (highest existing suffix: ${LATEST_N:-none})"
           echo "NEW_TAG=${NEW_TAG}" >> $GITHUB_ENV
@@ -1017,6 +1039,26 @@ jobs:
           path: ./downloaded-artifacts
           merge-multiple: true
           skip-decompress: true
+
+      - name: 🔎 Check that no kernel is missing
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd downloaded-artifacts
+          missing=""
+          models=$(jq -r '.[].model' matrix.json)
+          for model in $models; do
+            found=""
+            for z in "AK3_$(sed -E 's/-[0-9]+\.[0-9]+\.[0-9]+$//' <<< "$model")"_*.zip; do
+              [ -f "$z" ] || continue
+              name="${z#AK3_}" ver="${z#*_*_*-}" ver="${ver%%_*}"
+              pinned="${name%%_*}-$ver"
+              # A model without a version in its name has the kernel no pinned model claims.
+              if [ "$model" = "$pinned" ] || { [ "$model" = "${name%%_*}" ] && ! grep -qxF -- "$pinned" <<< "$models"; }; then found=1; fi
+            done
+            [ -n "$found" ] || missing+=" $model"
+          done
+          [ -z "$missing" ] || { echo "::error::kernels missing from this run's artifacts:$missing"; exit 1; }
 
       - name: 📦 Mirror the NoMount Suite add-on into this release
         shell: bash
@@ -1192,7 +1234,8 @@ jobs:
           RN_ENABLE_MLGO: ${{ inputs.enable_mlgo }}
           RN_BORE_DEFAULT_ON: ${{ inputs.bore_default_on }}
           RN_SUSFS_VERSION: ${{ needs.set-op-model.outputs.susfs_version }}
-          RN_PATCHES_REF: ${{ inputs.patches_ref || 'main' }}
+          RN_PATCHES_REF: ${{ needs.set-op-model.outputs.patches_ref }}
+          RN_NOMOUNT_REF: ${{ needs.set-op-model.outputs.nomount_ref }}
           RN_ENABLE_ADIOS: ${{ inputs.enable_adios }}
           RN_DEBUG: ${{ inputs.debug }}
         run: |
@@ -1210,9 +1253,11 @@ jobs:
 
           CVE_TMP=$(mktemp -d)
           : > "$CVE_TMP/table.md"
-          if git clone -q --depth 1 --filter=blob:none --sparse -b "${RN_PATCHES_REF}" \
-               https://github.com/Bouteillepleine/kernel_patches.git "$CVE_TMP/kp" 2>/dev/null &&
-             git -C "$CVE_TMP/kp" sparse-checkout set common/cve experimental >/dev/null 2>&1; then
+          if git init -q "$CVE_TMP/kp" &&
+             git -C "$CVE_TMP/kp" remote add origin https://github.com/Bouteillepleine/kernel_patches.git &&
+             git -C "$CVE_TMP/kp" sparse-checkout set common/cve experimental >/dev/null 2>&1 &&
+             git -C "$CVE_TMP/kp" fetch -q --depth 1 --filter=blob:none origin "${RN_PATCHES_REF}" 2>/dev/null &&
+             git -C "$CVE_TMP/kp" checkout -q FETCH_HEAD 2>/dev/null; then
             python3 .github/scripts/cve_table.py "$CVE_TMP/kp/common/cve" > "$CVE_TMP/table.md" || : > "$CVE_TMP/table.md"
           fi
           RN_CVE_COUNT=""
@@ -1268,7 +1313,7 @@ jobs:
           gh release create "${{ env.NEW_TAG }}" \
             --repo "${{ env.REPO_OWNER }}/${{ env.REPO_NAME }}" \
             --target "$TARGET" \
-            --title "${RELEASE_TITLE:-$RELEASE_NAME}" \
+            --title "INCOMPLETE, do not publish: ${RELEASE_TITLE:-$RELEASE_NAME}" \
             --notes-file release_notes.md \
             --draft
 
@@ -1292,6 +1337,10 @@ jobs:
               gh release upload "${{ env.NEW_TAG }}" "$meta" --clobber
             fi
           done
+          # The real title comes last, so a draft that lacks files shows it.
+          TITLE="${RELEASE_TITLE:-$RELEASE_NAME}"
+          gh release edit "${{ env.NEW_TAG }}" --repo "${{ env.REPO_OWNER }}/${{ env.REPO_NAME }}" --title "$TITLE" ||
+            gh release edit "${{ env.NEW_TAG }}" --repo "${{ env.REPO_OWNER }}/${{ env.REPO_NAME }}" --title "$TITLE"
 
       - name: 📊 Release summary
         if: success()
