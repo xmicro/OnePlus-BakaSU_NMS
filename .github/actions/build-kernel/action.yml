@@ -868,7 +868,7 @@ runs:
         }
         
         _pref="${{ inputs.patches_ref }}"
-        retry_clone "https://github.com/Bouteillepleine/kernel_patches.git" "${_pref:-main}" "1" "bouton_kernel_patches"
+        retry_clone "https://github.com/xmicro/kernel_patches.git" "${_pref:-main}" "1" "bouton_kernel_patches"
         echo "kernel_patches ref: ${_pref:-main}"
 
         SUSFS_REF='${{ inputs.susfs_ref }}'
