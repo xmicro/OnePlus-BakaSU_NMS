@@ -1194,6 +1194,9 @@ runs:
           # for every builder alike, and assert-config refuses to end a build
           # where it was never made at all.
           bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" seqno
+          # susfs4ksu 2026-12-31 changed the lines marks.patch replaces; postsusfs
+          # applies that patch, so it is refitted first. A no-op once it is not needed.
+          python3 -I "$GITHUB_WORKSPACE/.github/scripts/refit_susfs_marks.py" "$BOUTEILLE_KERNEL_PATCHES_FOLDER" "$COMMON_KERNEL_FOLDER"
           # susfs 9b0b13f moved KernelSU's setprocattr hook into
           # security/selinux/hooks.c and reduced selinux_hide.c to a shell, which
           # deletes the function the KernelSU-side timing probe lives in. postsusfs
