@@ -15,6 +15,8 @@
 |---|---|
 | [下载最新 Release](https://github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases/latest)<br>你机型的内核 ZIP 与管理器 APK | 1. 用 [Kernel Flasher](https://github.com/fatalcoder524/KernelFlasher/releases) 刷入内核 ZIP<br>2. 安装管理器 APK<br>3. 重启<br>详见：[安装](#安装) |
 
+如果这些内核在你的手机上运行良好，欢迎给本仓库点个 ⭐ Star，让更多人能找到它们。推荐给朋友也很有帮助。谢谢！
+
 ## Release 内容
 
 | | 文件 | 说明 |
@@ -34,7 +36,7 @@
 | BakaSU root | ✅ | ✅ | ✅ | ✅ | ✅ |
 | NoMount Suite | ⚙️ | ⚙️ | ⚙️ | ⚙️ | ⚙️ |
 | SUSFS v2.4.0 | ✅ | ✅ | ✅ | ✅ | ✅ |
-| 高危 CVE 修复 | 9 | 13 | 18 | 19 | 17 |
+| 高危 CVE 修复 | 25 | 32 | 42 | 43 | 43 |
 | BORE CPU 调度器 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | ADIOS I/O 调度器 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | BBRv3 与 ECN (TCP) | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -76,6 +78,17 @@ KMI 检查：每次构建都会将导出符号的 CRC 与原厂内核的 GKI ABI
 4. 重启。
 
 BakaSU 只通过元模块（metamodule）挂载模块。未安装元模块时 root 照常可用，但模块放在 `system/` 下的文件不会被挂载。请安装一个元模块：NoMount Suite 或其他任意一个。
+
+### Play Integrity 与内核名称
+
+每个内核都带有某一个固件的原厂名称与构建日期，通常是最新固件的。如果你的手机运行其他版本，Play Integrity 的 DEVICE 和 STRONG 可能无法通过。请设置你自己固件的值：
+
+1. 在 luigimak 的[在线表格](https://luigimak.github.io/oem-kernel-build-version/)中找到你的固件版本，复制 **Kernel** 与 **Kernel build** 两个值。如果刷入前保存过原厂的 `uname -a`，请优先使用它。
+2. 安装 [SUSFS 模块](https://github.com/sidex15/susfs4ksu-module/releases)并重启。安装时请保持联网，以获取最新的 SUSFS 工具。 安装前请先在 BakaSU 设置中关闭 SUSFS 管理：否则该模块会覆盖 `ksud`，`su` 将失效。
+3. 打开模块页面，在 **Kernel Uname** 中把两个值分别填入 **Spoof Kernel Version** 和 **Spoof Kernel Build**，勾选这两项和 **Spoof on boot**，然后点击 **Make it SuS**。
+4. 用 `uname -rv` 检查，再重新测试 Play Integrity。
+
+每次系统更新后都要更新这两个值。
 
 ## NoMount Suite（可选）
 

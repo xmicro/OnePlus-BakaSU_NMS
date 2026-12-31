@@ -24,6 +24,8 @@ Based on [WildKernels/OnePlus_KernelSU_SUSFS](https://github.com/WildKernels/One
 |---|---|
 | [Download the latest release](https://github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases/latest)<br>Your device's kernel ZIP and the manager APK | 1. Flash the kernel ZIP with [Kernel Flasher](https://github.com/fatalcoder524/KernelFlasher/releases)<br>2. Install the manager APK<br>3. Reboot<br>Details: [Installation](#installation) |
 
+If these kernels work well on your phone, a ⭐ star on this repo helps other people find them. Telling a friend helps too. Thank you!
+
 ## What's in a release
 
 | | File | Notes |
@@ -44,7 +46,7 @@ Based on [WildKernels/OnePlus_KernelSU_SUSFS](https://github.com/WildKernels/One
 | [NoMount Suite](https://github.com/Bouteillepleine/NoMount-Suite) | ⚙️ | ⚙️ | ⚙️ | ⚙️ | ⚙️ |
 | [SUSFS v2.4.0](https://gitlab.com/simonpunk/susfs4ksu) | ✅ | ✅ | ✅ | ✅ | ✅ |
 | [VPNHide](https://github.com/soranerai/vpnhide_next) | ⚙️ | ⚙️ | ⚙️ | ⚙️ | ⚙️ |
-| [Critical CVE fixes](https://github.com/Bouteillepleine/kernel_patches) | 12 | 16 | 20 | 21 | 19 |
+| [Critical CVE fixes](https://github.com/Bouteillepleine/kernel_patches) | 25 | 32 | 42 | 43 | 43 |
 | [BORE CPU scheduler](https://github.com/firelzrd/bore-scheduler) | ✅ | ✅ | ✅ | ✅ | ✅ |
 | [ADIOS I/O scheduler](https://github.com/firelzrd/adios) | ✅ | ✅ | ✅ | ✅ | ✅ |
 | [BBRv3 and ECN (TCP)](https://github.com/google/bbr) | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -65,7 +67,7 @@ Based on [WildKernels/OnePlus_KernelSU_SUSFS](https://github.com/WildKernels/One
 Per-feature notes and how to switch each one off: [docs/features.md](docs/features.md).
 
 - **ADIOS** is 43% faster than mq-deadline on cold app launches under write load. [Benchmark](docs/adios-benchmark.md).
-- **Security**: 25 critical upstream CVE fixes, applied only where the source still lacks them. [List](docs/cve.md).
+- **Security**: 49 critical upstream CVE fixes, applied only where the source still lacks them. [List](docs/cve.md).
 
 ### Opt-in
 
@@ -100,7 +102,7 @@ On `6.12.69` firmware you can also flash our `android16-6.12.81` or `android16-6
 
 Each release's `00_DOWNLOADS.md` lists every ZIP with its SHA256.
 
-OnePlus 16 (6.18) testers: see [op16-test](https://github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases/tag/op16-test). It has BakaSU root only: no SUSFS, no NoMount, and nobody has reported booting it yet. Warning: 17.0.2.302 raises the TrustZone anti-rollback level. After updating to 302, never flash 301 or older firmware; the 17.0.0.152 EDL package can no longer restore the phone. gbl-root-hawi users should stay on 301.
+OnePlus 16 (6.18) testers: see [op16-test-2](https://github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases/tag/op16-test-2). Two kernels: BakaSU root only (start with this one), and root + SUSFS. No NoMount, and nobody has reported booting them yet. Warning: 17.0.2.302 raises the TrustZone anti-rollback level. After updating to 302, never flash 301 or older firmware; the 17.0.0.152 EDL package can no longer restore the phone. gbl-root-hawi users should stay on 301.
 
 ## Installation
 
@@ -115,6 +117,17 @@ BakaSU mounts modules only through a metamodule. Without one, root works, but th
 
 > [!NOTE]
 > If you use the spoofed APK, its package name changes with each build. Update hiding rules that name it.
+
+### Kernel name for Play Integrity
+
+Each kernel carries the stock name and build date of one firmware, usually the newest. If your phone runs another version, Play Integrity can fail DEVICE and STRONG. Set the values of your own firmware:
+
+1. Find your exact firmware in luigimak's [web table](https://luigimak.github.io/oem-kernel-build-version/) and copy its **Kernel** and **Kernel build** values. If you saved your stock `uname -a` before flashing, use that instead.
+2. Install the [SUSFS module](https://github.com/sidex15/susfs4ksu-module/releases) while online, so it gets the current SUSFS tool, and reboot. Before installing it, turn off SUSFS manager in BakaSU's settings: otherwise the module overwrites `ksud` and `su` stops working.
+3. Open the module's page, go to **Kernel Uname**, paste the two values into **Spoof Kernel Version** and **Spoof Kernel Build**, tick both boxes and **Spoof on boot**, then tap **Make it SuS**.
+4. Check with `uname -rv`, then test Play Integrity again.
+
+Change the values after each system update.
 
 ## NoMount Suite (optional)
 
@@ -159,7 +172,7 @@ Without the Suite, the NoMount code in the kernel stays idle.
 |---|---|
 | **Do I need NoMount Suite?** | No. Any metamodule mounts your modules. Pick NoMount Suite if you want no mounts for apps to find, and per-app rules. |
 | **Can I use NoMount Suite on another kernel?** | The `00_` ZIP attached here needs NoMount built into the kernel, as it is in these builds. For other GKI kernels, NoMount Suite ships an `01_` ZIP that loads NoMount as a kernel module; see [its README](https://github.com/Bouteillepleine/NoMount-Suite#supported-kernels). |
-| **Will it pass Play Integrity or my bank?** | A custom kernel may break hardware key attestation (STRONG, Wallet), and nothing here restores it. NoMount Suite only removes the mount signal. Test with your own apps. |
+| **Will it pass Play Integrity or my bank?** | A custom kernel may break hardware key attestation (STRONG, Wallet), and nothing here restores it. If DEVICE fails too, set your [firmware's kernel name](#kernel-name-for-play-integrity). NoMount Suite only removes the mount signal. Test with your own apps. |
 
 ## Building it yourself
 
